@@ -14,10 +14,14 @@ use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED,
 };
 use windows::Win32::UI::Shell::{
-    ApplicationActivationManager, IApplicationActivationManager, Shell_NotifyIconW, AO_NONE,
-    NIF_ICON, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    ApplicationActivationManager, IApplicationActivationManager, Shell_NotifyIconGetRect,
+    Shell_NotifyIconW, AO_NONE, NIF_ICON, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW,
+    NOTIFYICONIDENTIFIER,
 };
-use windows::Win32::UI::WindowsAndMessaging::{LoadIconW, IDI_APPLICATION};
+use windows::Win32::UI::WindowsAndMessaging::{
+    LoadIconW, SystemParametersInfoW, ARW_HIDE, IDI_APPLICATION, MINIMIZEDMETRICS,
+    SPI_GETMINIMIZEDMETRICS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
@@ -117,7 +121,8 @@ pub fn launch_store_app(app_id: &str) -> Result<u32> {
 
 /// Add a tray icon through the public API, then remove it. True means whatever
 /// owns the tray right now accepted both.
-pub fn tray_round_trip() -> Result<bool> {
+/// Also says where the shell claims the icon is.
+pub fn tray_round_trip() -> Result<(bool, Option<Rect>)> {
     struct Quiet;
     impl Handler for Quiet {
         fn message(&self, _: &Window, _: Message<'_>) -> Option<isize> {
@@ -128,6 +133,7 @@ pub fn tray_round_trip() -> Result<bool> {
         "Crate.Probe",
         Kind::Hidden,
         Rect::default(),
+        false,
         std::rc::Rc::new(Quiet),
     )?;
     let mut data = NOTIFYICONDATAW {
@@ -142,12 +148,44 @@ pub fn tray_round_trip() -> Result<bool> {
     for (to, from) in data.szTip.iter_mut().zip("Crate probe".encode_utf16()) {
         *to = from;
     }
-    // SAFETY: `data` is live, sized and owned by a window that outlives it.
-    let (added, removed) = unsafe {
+    let which = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        hWnd: owner.0,
+        uID: 1,
+        ..Default::default()
+    };
+    // SAFETY: both structures are live, sized and owned by a window that
+    // outlives them.
+    let (added, at, removed) = unsafe {
         (
             Shell_NotifyIconW(NIM_ADD, &data).as_bool(),
+            Shell_NotifyIconGetRect(&which).ok(),
             Shell_NotifyIconW(NIM_DELETE, &data).as_bool(),
         )
     };
-    Ok(added && removed)
+    let at = at.map(|r| Rect {
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+    });
+    Ok((added && removed, at))
+}
+
+/// Whether minimised windows disappear, as they must when the shell is ours.
+pub fn minimised_windows_hide() -> Result<bool> {
+    let mut metrics = MINIMIZEDMETRICS {
+        cbSize: size_of::<MINIMIZEDMETRICS>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the pointer and size describe `metrics`, which outlives the call.
+    unsafe {
+        SystemParametersInfoW(
+            SPI_GETMINIMIZEDMETRICS,
+            metrics.cbSize,
+            Some((&raw mut metrics).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }?;
+    Ok(metrics.iArrange.0 & ARW_HIDE != 0)
 }

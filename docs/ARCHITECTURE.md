@@ -4,14 +4,18 @@
 
 ```text
 apps/shell-core   Watchdog, startup apps, recovery hotkey. Winlogon starts this.
-apps/taskbar      One bar per monitor, clock, window buttons, tray host.
+apps/taskbar      Bars, previews, tray, volume, Wi-Fi and notification panels.
+apps/launcher     Start and search.
+apps/desktop      Wallpaper and icons.
+apps/indexer      File name index. A Windows service, the only elevated part.
 crates/common     Logic with no Windows calls. Tested on any operating system.
 crates/win        Safe wrappers for Windows calls. The only place with `unsafe`.
 tools/setup       Install, uninstall and status.
-tools/probe       Risk checks and budget measurements.
+tools/probe       Risk checks and measurements.
+scripts           A scripted run for a disposable Windows 11 machine.
 ```
 
-`launcher`, `indexer` and `files` get their own folders when their milestones start.
+The desktop is a separate process because its right-click menus load other companies' code. If that crashes, only the desktop restarts. `files` gets its own folder in milestone 6.
 
 ## Main interfaces
 
@@ -22,6 +26,9 @@ tools/probe       Risk checks and budget measurements.
 | `Job` | `win::process` | Ends the taskbar if shell-core dies, but not the apps you launched from it |
 | `set_crate_shell`, `restore_shell` | `win::session` | The only code that changes which shell you get |
 | `RestartPolicy`, `should_recover` | `common::supervisor` | When to restart and when to give up |
+| `Index` | `common::index` | File names in memory, searched in one forward scan |
+| `Factory`, `Painter`, `Canvas` | `win::draw` | Direct2D drawing through DirectComposition, or a plain window as a fallback |
+| `Poster` | `win::window` | How worker threads hand results to a UI thread |
 | `TrayModel`, `parse` | `common::tray` | Tray icon state and the untrusted message format |
 
 Processes signal each other with named events:
@@ -31,12 +38,23 @@ Processes signal each other with named events:
 | `Local\Crate.Taskbar.Ready` | taskbar | The first frame is on screen |
 | `Local\Crate.Stop` | taskbar menu | End Crate and, in shell mode, start Explorer |
 
+## The index service
+
+Reading the NTFS file table needs administrator rights, so this part runs as a service under LocalSystem and does nothing else.
+
+- It has no network access code, settings or log files, and keeps names in memory only.
+- Its pipe accepts local callers only and rejects oversized or malformed requests.
+- Before answering, it checks as the caller whether they may see each file.
+- The launcher checks who owns the pipe before trusting it.
+
 ## Two modes
 
 - **Shell:** Winlogon started Crate and there is no other taskbar. Crate owns the tray, reserves screen space and runs startup apps.
 - **Alongside:** Explorer is still running. Crate's bar sits above Explorer's and leaves everything else alone.
 
 ## Recovery rules
+
+The taskbar is essential. If the launcher or desktop keeps crashing, Crate gives up on that part and carries on.
 
 1. A crashed taskbar restarts at once, then after 250 ms, 500 ms and 1 s. A fifth crash within a minute triggers recovery.
 2. A taskbar that draws nothing within 15 seconds triggers recovery.
@@ -47,17 +65,24 @@ Processes signal each other with named events:
 
 | What | Risk | Handling |
 | --- | --- | --- |
-| Tray messages sent to `Shell_TrayWnd` | Format could change in any update | Strict parser; `crate-probe risks` checks it end to end |
+| Tray messages sent to `Shell_TrayWnd` | Format could change in any update | Strict parser; `crate-probe risks` checks adding, removing and position |
+| `SetTaskmanWindow` | Could disappear | Looked up by name and skipped if missing |
+| `IPolicyConfig`, to change the sound output | Could change in any update | Failure leaves the output as it was. Not tried on real hardware |
 | `StartupApproved` values | Format is inferred | Unknown or missing values count as enabled |
-| `RegisterShellHookWindow` | Marked "not intended for general use" | Falls back to `SetWinEventHook` |
+| Notification file in `%LOCALAPPDATA%` | Could move | Only its size and date are read, as a hint. Notifications are also read every 30 seconds |
+| `RegisterShellHookWindow` | Marked "not intended for general use" | Only an extra. `SetWinEventHook` does the real work |
 | Winlogon restarting a crashed shell | Behaviour not confirmed | Startup apps are limited to once per session |
-| Reading other apps' notifications | May not work without Explorer | Probe only, until milestone 4 |
 
-## Known limits in milestone 1
+## Things Windows does not allow
 
-- Bars draw with a Direct2D window target. DirectComposition arrives in milestone 3.
-- Bars stay on top of full-screen apps.
-- Buttons have no icons, grouping, thumbnails or drag and drop.
-- There is no desktop window, so the background is plain in shell mode.
+- **Store-only apps, including Settings and Calculator, do not start while Explorer is not the shell.** Windows returns `0x80040900`. Starting them through a second Explorer did not work either. Crate opens the matching Control Panel page instead of Settings. Store packages with a command-line name, such as Terminal and Notepad, do start.
+- Windows sends notification events only to apps with package identity. Without it Crate checks a file every 2 seconds.
+- Tasks that apps add to their own jump lists cannot be read. Recent files can.
+
+## Known limits
+
+- Desktop icons appear on the main monitor only, and you cannot paste files onto the desktop.
+- Wi-Fi networks with enterprise sign-in cannot be joined from Crate.
+- The index covers NTFS drives only.
 - `RunOnce` entries are not run.
 - A taskbar that hangs after its first frame is not detected. Use the recovery hotkey.

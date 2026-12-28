@@ -31,12 +31,12 @@ impl Rect {
     }
 }
 
-pub const BAR_HEIGHT: i32 = 44;
-const MENU_WIDTH: i32 = 52;
-const CLOCK_WIDTH: i32 = 92;
-const TRAY_SLOT: i32 = 28;
-const BUTTON_MAX: i32 = 200;
-const BUTTON_MIN: i32 = 44;
+pub const BAR_HEIGHT: i32 = 48;
+/// Every button on the bar is this wide, unless there are too many to fit.
+const SLOT: i32 = 48;
+const SLOT_MIN: i32 = 28;
+const TRAY_SLOT: i32 = 32;
+const CLOCK_WIDTH: i32 = 88;
 
 pub fn scale(value: i32, dpi: u32) -> i32 {
     ((i64::from(value) * i64::from(dpi) + 48) / 96) as i32
@@ -52,72 +52,100 @@ pub fn bar_rect(area: Rect, dpi: u32) -> Rect {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Hit {
-    Menu,
-    Window(usize),
+    Start,
+    App(usize),
+    Overflow,
     Tray(usize),
+    Wifi,
+    Volume,
     Clock,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BarLayout {
-    pub menu: Rect,
-    pub windows: Vec<Rect>,
+    pub start: Rect,
+    pub apps: Vec<Rect>,
+    /// The arrow that opens hidden tray icons.
+    pub overflow: Rect,
     pub tray: Vec<Rect>,
+    pub wifi: Rect,
+    pub volume: Rect,
     pub clock: Rect,
 }
 
 impl BarLayout {
-    /// Lay out a bar of `width` by `height` pixels. Buttons shrink to fit;
-    /// those that still do not fit at the minimum width are left out.
-    pub fn new(width: i32, height: i32, dpi: u32, windows: usize, tray: usize) -> Self {
+    /// Lay out a bar of `width` by `height` pixels. App buttons shrink to fit;
+    /// those that still do not fit are left out. `tray` is `None` on monitors
+    /// that only show apps and the clock.
+    pub fn new(width: i32, height: i32, dpi: u32, apps: usize, tray: Option<usize>) -> Self {
         let slot = |left: i32, w: i32| Rect {
             left,
             top: 0,
             right: left + w,
             bottom: height,
         };
-        let clock_w = scale(CLOCK_WIDTH, dpi);
-        let tray_w = scale(TRAY_SLOT, dpi);
-        let clock = slot(width - clock_w, clock_w);
-        let tray_left = clock.left - tray_w * tray as i32;
-        let tray = (0..tray)
-            .map(|i| slot(tray_left + tray_w * i as i32, tray_w))
-            .collect();
-
-        let menu = slot(0, scale(MENU_WIDTH, dpi));
-        let room = (tray_left - menu.right).max(0);
-        let min = scale(BUTTON_MIN, dpi);
-        let shown = windows.min((room / min) as usize);
-        let button = if shown == 0 {
-            0
-        } else {
-            (room / shown as i32).min(scale(BUTTON_MAX, dpi))
+        let mut right = width;
+        let mut take = |w: i32| {
+            right -= scale(w, dpi);
+            slot(right, scale(w, dpi))
         };
-        let windows = (0..shown)
-            .map(|i| slot(menu.right + button * i as i32, button))
-            .collect();
+        let clock = take(CLOCK_WIDTH);
+        let (mut wifi, mut volume, mut overflow) = Default::default();
+        let mut icons = Vec::new();
+        if let Some(count) = tray {
+            volume = take(TRAY_SLOT);
+            wifi = take(TRAY_SLOT);
+            icons = (0..count).map(|_| take(TRAY_SLOT)).collect();
+            icons.reverse();
+            overflow = take(TRAY_SLOT);
+        }
+
+        let start = slot(0, scale(SLOT, dpi));
+        let room = (right - start.right).max(0);
+        let shown = apps.min((room / scale(SLOT_MIN, dpi)) as usize);
+        let each = match shown {
+            0 => 0,
+            n => (room / n as i32).min(scale(SLOT, dpi)),
+        };
         Self {
-            menu,
-            windows,
-            tray,
+            apps: (0..shown)
+                .map(|i| slot(start.right + each * i as i32, each))
+                .collect(),
+            start,
+            overflow,
+            tray: icons,
+            wifi,
+            volume,
             clock,
         }
     }
 
     pub fn hit(&self, x: i32, y: i32) -> Option<Hit> {
-        if self.menu.contains(x, y) {
-            return Some(Hit::Menu);
+        for (rect, hit) in [
+            (&self.start, Hit::Start),
+            (&self.overflow, Hit::Overflow),
+            (&self.wifi, Hit::Wifi),
+            (&self.volume, Hit::Volume),
+            (&self.clock, Hit::Clock),
+        ] {
+            if rect.contains(x, y) {
+                return Some(hit);
+            }
         }
-        if self.clock.contains(x, y) {
-            return Some(Hit::Clock);
-        }
-        if let Some(i) = self.windows.iter().position(|r| r.contains(x, y)) {
-            return Some(Hit::Window(i));
-        }
-        self.tray
+        let find = |list: &[Rect]| list.iter().position(|r| r.contains(x, y));
+        find(&self.apps)
+            .map(Hit::App)
+            .or_else(|| find(&self.tray).map(Hit::Tray))
+    }
+
+    /// Where an app button dragged to `x` belongs.
+    pub fn app_position(&self, x: i32) -> usize {
+        let after = self
+            .apps
             .iter()
-            .position(|r| r.contains(x, y))
-            .map(Hit::Tray)
+            .filter(|r| (r.left + r.right) / 2 < x)
+            .count();
+        after.min(self.apps.len().saturating_sub(1))
     }
 }
 
@@ -133,51 +161,66 @@ mod tests {
             right: 0,
             bottom: 1080,
         };
-        assert_eq!(bar_rect(area, 96).top, 1080 - 44);
-        assert_eq!(bar_rect(area, 144).top, 1080 - 66);
+        assert_eq!(bar_rect(area, 96).top, 1080 - 48);
+        assert_eq!(bar_rect(area, 144).top, 1080 - 72);
         assert_eq!(bar_rect(area, 144).left, -1920);
     }
 
     #[test]
-    fn nothing_overlaps_for_any_window_count() {
+    fn nothing_overlaps_for_any_app_count() {
         for dpi in [96, 120, 144, 192] {
-            for count in 0..60 {
-                let l = BarLayout::new(1920, scale(BAR_HEIGHT, dpi), dpi, count, 3);
-                let mut all = vec![l.menu];
-                all.extend(&l.windows);
+            for count in 0..80 {
+                let l = BarLayout::new(1920, scale(BAR_HEIGHT, dpi), dpi, count, Some(3));
+                let mut all = vec![l.start];
+                all.extend(&l.apps);
+                all.push(l.overflow);
                 all.extend(&l.tray);
-                all.push(l.clock);
+                all.extend([l.wifi, l.volume, l.clock]);
                 for pair in all.windows(2) {
                     assert!(pair[0].right <= pair[1].left, "dpi {dpi} count {count}");
                 }
-                assert_eq!(all.last().unwrap().right, 1920);
+                assert_eq!(l.clock.right, 1920);
             }
         }
     }
 
     #[test]
     fn buttons_shrink_then_drop_off() {
-        let few = BarLayout::new(1920, 44, 96, 3, 0);
-        assert_eq!(few.windows[0].width(), 200);
-        let many = BarLayout::new(1920, 44, 96, 500, 0);
-        assert!(many.windows.len() < 500);
-        assert!(many.windows[0].width() >= 44);
+        assert_eq!(BarLayout::new(1920, 48, 96, 3, None).apps[0].width(), 48);
+        let many = BarLayout::new(1920, 48, 96, 500, None);
+        assert!(many.apps.len() < 500 && many.apps[0].width() >= 28);
     }
 
     #[test]
     fn hit_testing_matches_the_layout() {
-        let l = BarLayout::new(1920, 44, 96, 2, 1);
-        assert_eq!(l.hit(5, 5), Some(Hit::Menu));
-        assert_eq!(l.hit(l.windows[1].left, 10), Some(Hit::Window(1)));
+        let l = BarLayout::new(1920, 48, 96, 2, Some(1));
+        assert_eq!(l.hit(5, 5), Some(Hit::Start));
+        assert_eq!(l.hit(l.apps[1].left, 10), Some(Hit::App(1)));
         assert_eq!(l.hit(l.tray[0].left, 10), Some(Hit::Tray(0)));
-        assert_eq!(l.hit(1919, 43), Some(Hit::Clock));
-        assert_eq!(l.hit(l.windows[1].right + 5, 10), None);
-        assert_eq!(l.hit(5, 44), None);
+        assert_eq!(l.hit(l.overflow.left, 10), Some(Hit::Overflow));
+        assert_eq!(l.hit(1919, 47), Some(Hit::Clock));
+        assert_eq!(l.hit(l.apps[1].right + 5, 10), None);
+        assert_eq!(l.hit(5, 48), None);
+    }
+
+    #[test]
+    fn other_monitors_have_no_tray() {
+        let l = BarLayout::new(1920, 48, 96, 1, None);
+        assert_eq!(l.hit(l.clock.left - 5, 10), None);
+        assert_eq!(l.hit(0, 0), Some(Hit::Start));
+    }
+
+    #[test]
+    fn dragging_finds_the_nearest_position() {
+        let l = BarLayout::new(1920, 48, 96, 3, None);
+        assert_eq!(l.app_position(0), 0);
+        assert_eq!(l.app_position(l.apps[1].right - 2), 2);
+        assert_eq!(l.app_position(9_999), 2);
+        assert_eq!(BarLayout::default().app_position(5), 0);
     }
 
     #[test]
     fn a_tiny_monitor_does_not_panic() {
-        let l = BarLayout::new(50, 44, 96, 5, 5);
-        assert!(l.windows.is_empty());
+        assert!(BarLayout::new(50, 48, 96, 5, Some(5)).apps.is_empty());
     }
 }

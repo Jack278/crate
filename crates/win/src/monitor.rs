@@ -73,6 +73,19 @@ pub fn all() -> Vec<Monitor> {
     found
 }
 
+/// Names an arrangement of monitors, so window positions can be kept for each.
+pub fn arrangement(monitors: &[Monitor]) -> String {
+    let mut parts: Vec<String> = monitors
+        .iter()
+        .map(|m| {
+            let a = m.area;
+            format!("{},{},{},{}@{}", a.left, a.top, a.right, a.bottom, m.dpi)
+        })
+        .collect();
+    parts.sort();
+    parts.join(";")
+}
+
 /// Tell Windows where maximised windows may go. The rectangle picks the monitor.
 pub fn set_work_area(area: Rect) -> Result<()> {
     let mut r = RECT {

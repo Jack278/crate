@@ -35,6 +35,18 @@ pub(crate) fn from_wide(units: &[u16]) -> String {
     String::from_utf16_lossy(&units[..end])
 }
 
+/// Copy a NUL-terminated string.
+///
+/// # Safety
+/// `raw` must be null or point at a NUL-terminated string.
+pub(crate) unsafe fn from_wide_ptr(raw: *const u16) -> String {
+    if raw.is_null() {
+        return String::new();
+    }
+    // SAFETY: promised by the caller.
+    unsafe { PCWSTR(raw).to_string() }.unwrap_or_default()
+}
+
 /// Expand `%NAME%` references.
 pub fn expand_env(s: &str) -> String {
     let source = Wide::new(s);

@@ -10,51 +10,98 @@ use std::rc::Rc;
 use crate_common::layout::Rect;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
-use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+use windows::Win32::Graphics::Dwm::{
+    DwmSetWindowAttribute, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
+};
+use windows::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient, ValidateRect};
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, TrackMouseEvent, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
-    MOD_SHIFT, TME_LEAVE, TRACKMOUSEEVENT,
-};
+use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::text::Wide;
 use crate::{Error, Result};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Key {
+    Enter,
+    Escape,
+    Tab,
+    Backspace,
+    Delete,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    F2,
+    F5,
+    /// The key that opens a context menu.
+    Menu,
+    /// A to Z and 0 to 9, for shortcuts.
+    Letter(char),
+}
+
+fn key(code: usize) -> Option<Key> {
+    Some(match VIRTUAL_KEY(code as u16) {
+        VK_RETURN => Key::Enter,
+        VK_ESCAPE => Key::Escape,
+        VK_TAB => Key::Tab,
+        VK_BACK => Key::Backspace,
+        VK_DELETE => Key::Delete,
+        VK_LEFT => Key::Left,
+        VK_RIGHT => Key::Right,
+        VK_UP => Key::Up,
+        VK_DOWN => Key::Down,
+        VK_HOME => Key::Home,
+        VK_END => Key::End,
+        VK_PRIOR => Key::PageUp,
+        VK_NEXT => Key::PageDown,
+        VK_F2 => Key::F2,
+        VK_F5 => Key::F5,
+        VK_APPS => Key::Menu,
+        // Letter and digit key codes are their ASCII capitals.
+        _ => match u8::try_from(code) {
+            Ok(c) if c.is_ascii_uppercase() || c.is_ascii_digit() => Key::Letter(char::from(c)),
+            _ => return None,
+        },
+    })
+}
+
 #[derive(Debug)]
+#[rustfmt::skip]
 pub enum Message<'a> {
     Paint,
-    MouseMove {
-        x: i32,
-        y: i32,
-    },
+    MouseMove { x: i32, y: i32 },
     MouseLeave,
-    LeftUp {
-        x: i32,
-        y: i32,
-    },
-    RightUp {
-        x: i32,
-        y: i32,
-    },
+    LeftDown { x: i32, y: i32 },
+    LeftUp { x: i32, y: i32 },
+    DoubleClick { x: i32, y: i32 },
+    RightUp { x: i32, y: i32 },
+    MiddleUp { x: i32, y: i32 },
+    /// Positive is up. One notch is 120.
+    Wheel { delta: i32, x: i32, y: i32 },
+    /// Another window took the mouse during a drag. Abandon the drag.
+    CaptureLost,
+    KeyDown { key: Key, ctrl: bool, shift: bool },
+    Char(char),
+    /// The window became, or stopped being, the active one.
+    Active(bool),
     Timer(usize),
     Hotkey(i32),
     /// Raw bytes from another process. Treat them as untrusted.
-    CopyData {
-        kind: usize,
-        bytes: &'a [u8],
-    },
+    CopyData { kind: usize, bytes: &'a [u8] },
+    /// Sent by a `Poster`, usually from another thread.
+    Posted(usize),
     DisplayChange,
     SettingChange,
     DpiChange,
     /// Everything else, including registered messages.
-    Other {
-        id: u32,
-        wparam: usize,
-        lparam: isize,
-    },
+    Other { id: u32, wparam: usize, lparam: isize },
 }
 
 pub trait Handler {
@@ -66,8 +113,14 @@ pub trait Handler {
 pub enum Kind {
     /// Never shown. Receives broadcasts, unlike a message-only window.
     Hidden,
-    /// Always on top, never takes focus, absent from Alt+Tab.
+    /// Always on top, never takes focus, absent from Alt+Tab. Shown at once.
     Bar,
+    /// Always on top and takes focus. Starts hidden.
+    Panel,
+    /// Always on top and never takes focus. Starts hidden.
+    Toast,
+    /// Below every other window. Shown at once.
+    Desktop,
 }
 
 /// A window handle that does not own the window.
@@ -92,10 +145,41 @@ impl Drop for OwnedWindow {
     }
 }
 
+/// Wakes a window from any thread.
+#[derive(Debug, Clone, Copy)]
+pub struct Poster(isize);
+
+const WM_POSTED: u32 = WM_APP + 1;
+
+impl Poster {
+    /// The window receives `Message::Posted(value)`.
+    pub fn post(&self, value: usize) {
+        // SAFETY: posting is allowed from any thread and carries no pointers.
+        // A stale handle makes it fail, nothing worse.
+        let _ = unsafe {
+            PostMessageW(
+                Some(HWND(self.0 as *mut _)),
+                WM_POSTED,
+                WPARAM(value),
+                LPARAM(0),
+            )
+        };
+    }
+}
+
 /// What GWLP_USERDATA points at, from WM_NCCREATE to WM_NCDESTROY.
 struct State {
     handler: Rc<dyn Handler>,
     tracking_mouse: Cell<bool>,
+    /// The first half of a character that arrives as two WM_CHAR messages.
+    surrogate: Cell<u16>,
+    /// Never let this window come above another, even when it has the focus.
+    bottom: bool,
+}
+
+fn held(key: VIRTUAL_KEY) -> bool {
+    // SAFETY: takes a plain value.
+    unsafe { GetKeyState(i32::from(key.0)) < 0 }
 }
 
 fn point(l: LPARAM) -> (i32, i32) {
@@ -131,6 +215,18 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
     let (x, y) = point(l);
     let message = match id {
         WM_PAINT => Message::Paint,
+        // Direct2D paints everything. Erasing first would only flicker.
+        WM_ERASEBKGND => return LRESULT(1),
+        WM_WINDOWPOSCHANGING if state.bottom => {
+            // SAFETY: Windows passes a WINDOWPOS that we may change until we
+            // return.
+            unsafe {
+                let place = &mut *(l.0 as *mut WINDOWPOS);
+                place.hwndInsertAfter = HWND_BOTTOM;
+                place.flags &= !SWP_NOZORDER;
+            }
+            return LRESULT(0);
+        }
         WM_MOUSEMOVE => {
             if !state.tracking_mouse.replace(true) {
                 let mut track = TRACKMOUSEEVENT {
@@ -148,8 +244,49 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
             state.tracking_mouse.set(false);
             Message::MouseLeave
         }
+        WM_LBUTTONDOWN => Message::LeftDown { x, y },
         WM_LBUTTONUP => Message::LeftUp { x, y },
+        WM_LBUTTONDBLCLK => Message::DoubleClick { x, y },
         WM_RBUTTONUP => Message::RightUp { x, y },
+        WM_MBUTTONUP => Message::MiddleUp { x, y },
+        WM_MOUSEWHEEL => {
+            // Unlike every other mouse message, this one has screen positions.
+            let (x, y) = Window(hwnd).to_client(x, y);
+            Message::Wheel {
+                delta: i32::from((w.0 >> 16) as u16 as i16),
+                x,
+                y,
+            }
+        }
+        WM_CAPTURECHANGED => Message::CaptureLost,
+        WM_KEYDOWN | WM_SYSKEYDOWN => match key(w.0) {
+            Some(key) => Message::KeyDown {
+                key,
+                ctrl: held(VK_CONTROL),
+                shift: held(VK_SHIFT),
+            },
+            None => Message::Other {
+                id,
+                wparam: w.0,
+                lparam: l.0,
+            },
+        },
+        WM_CHAR => {
+            let unit = w.0 as u16;
+            if (0xD800..0xDC00).contains(&unit) {
+                state.surrogate.set(unit);
+                return LRESULT(0);
+            }
+            let first = state.surrogate.take();
+            let units = [first, unit];
+            let units = if first == 0 { &units[1..] } else { &units[..] };
+            match char::decode_utf16(units.iter().copied()).next() {
+                Some(Ok(c)) if !c.is_control() => Message::Char(c),
+                _ => return LRESULT(0),
+            }
+        }
+        WM_ACTIVATE => Message::Active(w.0 as u16 != 0),
+        WM_POSTED => Message::Posted(w.0),
         WM_TIMER => Message::Timer(w.0),
         WM_HOTKEY => Message::Hotkey(w.0 as i32),
         WM_COPYDATA => {
@@ -194,10 +331,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
 }
 
 /// Create a window of the named class. The class is registered on first use.
+/// `composited` windows are drawn by DirectComposition and by nothing else.
 pub fn create(
     class: &str,
     kind: Kind,
     area: Rect,
+    composited: bool,
     handler: Rc<dyn Handler>,
 ) -> Result<OwnedWindow> {
     let class = Wide::new(class);
@@ -205,6 +344,7 @@ pub fn create(
     let instance = unsafe { GetModuleHandleW(None) }?.into();
     let definition = WNDCLASSEXW {
         cbSize: size_of::<WNDCLASSEXW>() as u32,
+        style: CS_DBLCLKS,
         lpfnWndProc: Some(procedure),
         hInstance: instance,
         // SAFETY: loads a shared system cursor that needs no cleanup.
@@ -216,13 +356,20 @@ pub fn create(
     // already registered this fails harmlessly; a real failure shows up below.
     unsafe { RegisterClassExW(&definition) };
 
-    let ex_style = match kind {
+    let mut ex_style = match kind {
         Kind::Hidden => WS_EX_TOOLWINDOW,
-        Kind::Bar => WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        Kind::Bar | Kind::Toast => WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+        Kind::Panel => WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        Kind::Desktop => WS_EX_TOOLWINDOW,
     };
+    if composited && kind != Kind::Hidden {
+        ex_style |= WS_EX_NOREDIRECTIONBITMAP;
+    }
     let state = Rc::into_raw(Rc::new(State {
         handler,
         tracking_mouse: Cell::new(false),
+        surrogate: Cell::new(0),
+        bottom: kind == Kind::Desktop,
     }));
     // SAFETY: `state` is handed to the window procedure, which releases it at
     // WM_NCDESTROY. If creation fails before WM_NCCREATE it leaks, which is
@@ -244,14 +391,133 @@ pub fn create(
         )
     }?;
     let window = OwnedWindow(Window(hwnd));
-    if kind == Kind::Bar {
-        // SAFETY: we own this window.
-        let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
+    // SAFETY: we own this window, and the corner preference is a live local.
+    unsafe {
+        match kind {
+            Kind::Bar => {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            Kind::Desktop => {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+                let _ = SetWindowPos(hwnd, Some(HWND_BOTTOM), 0, 0, 0, 0, flags);
+            }
+            Kind::Panel | Kind::Toast => {
+                // Fails on Windows 10, where square corners are normal.
+                let round = DWMWCP_ROUND;
+                let _ = DwmSetWindowAttribute(
+                    hwnd,
+                    DWMWA_WINDOW_CORNER_PREFERENCE,
+                    (&raw const round).cast(),
+                    size_of_val(&round) as u32,
+                );
+            }
+            Kind::Hidden => {}
+        }
     }
     Ok(window)
 }
 
 impl Window {
+    pub fn poster(&self) -> Poster {
+        Poster(self.0 .0 as isize)
+    }
+
+    pub(crate) fn is_composited(&self) -> bool {
+        // SAFETY: takes plain values.
+        let style = unsafe { GetWindowLongPtrW(self.0, GWL_EXSTYLE) } as u32;
+        WINDOW_EX_STYLE(style).contains(WS_EX_NOREDIRECTIONBITMAP)
+    }
+
+    /// The window's position on the screen.
+    pub fn area(&self) -> Rect {
+        let mut r = RECT::default();
+        // SAFETY: `r` is a live local.
+        let _ = unsafe { GetWindowRect(self.0, &mut r) };
+        Rect {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        }
+    }
+
+    pub fn to_screen(&self, x: i32, y: i32) -> (i32, i32) {
+        let mut p = POINT { x, y };
+        // SAFETY: `p` is a live local.
+        let _ = unsafe { ClientToScreen(self.0, &mut p) };
+        (p.x, p.y)
+    }
+
+    pub fn to_client(&self, x: i32, y: i32) -> (i32, i32) {
+        let mut p = POINT { x, y };
+        // SAFETY: `p` is a live local.
+        let _ = unsafe { ScreenToClient(self.0, &mut p) };
+        (p.x, p.y)
+    }
+
+    pub fn is_visible(&self) -> bool {
+        // SAFETY: takes a plain value.
+        unsafe { IsWindowVisible(self.0) }.as_bool()
+    }
+
+    /// Move and show without taking the focus.
+    pub fn show_at(&self, area: Rect) {
+        // SAFETY: takes plain values.
+        let _ = unsafe {
+            SetWindowPos(
+                self.0,
+                Some(HWND_TOPMOST),
+                area.left,
+                area.top,
+                area.width(),
+                area.height(),
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        };
+        self.redraw();
+    }
+
+    /// Take the keyboard focus.
+    ///
+    /// Windows only lets a process do this if it received the last input, and
+    /// a low-level keyboard hook does not count. Sending one unused key press
+    /// first makes us eligible. PowerToys Run relies on the same thing.
+    pub fn focus(&self) {
+        // SAFETY: takes plain values.
+        unsafe {
+            if !SetForegroundWindow(self.0).as_bool() {
+                crate::keyboard::send_unused_key();
+                let _ = SetForegroundWindow(self.0);
+            }
+            let _ = SetFocus(Some(self.0));
+        }
+    }
+
+    pub fn hide(&self) {
+        // SAFETY: takes plain values.
+        let _ = unsafe { ShowWindow(self.0, SW_HIDE) };
+    }
+
+    /// Stay above other windows, or step behind a full-screen one.
+    pub fn set_topmost(&self, topmost: bool) {
+        let after = if topmost { HWND_TOPMOST } else { HWND_BOTTOM };
+        let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+        // SAFETY: takes plain values.
+        let _ = unsafe { SetWindowPos(self.0, Some(after), 0, 0, 0, 0, flags) };
+    }
+
+    /// Keep receiving mouse messages while a button is held, wherever it goes.
+    pub fn capture_mouse(&self) {
+        // SAFETY: takes a plain value.
+        unsafe { SetCapture(self.0) };
+    }
+
+    pub fn release_mouse(&self) {
+        // SAFETY: takes no arguments.
+        let _ = unsafe { ReleaseCapture() };
+    }
+
     pub fn redraw(&self) {
         // SAFETY: a stale handle makes the call fail, nothing worse.
         let _ = unsafe { InvalidateRect(Some(self.0), None, false) };
@@ -278,10 +544,23 @@ impl Window {
 
     /// Claim Ctrl+Alt+Shift+`key` for the whole session.
     pub fn register_recovery_hotkey(&self, id: i32, key: char) -> Result<()> {
-        let modifiers: HOT_KEY_MODIFIERS = MOD_CONTROL | MOD_ALT | MOD_SHIFT | MOD_NOREPEAT;
+        self.hotkey(id, MOD_CONTROL | MOD_ALT | MOD_SHIFT, key)
+    }
+
+    /// Claim Win+`key`. Fails while Explorer owns it.
+    pub fn register_win_hotkey(&self, id: i32, key: char) -> Result<()> {
+        self.hotkey(id, MOD_WIN, key)
+    }
+
+    /// Claim Alt+Space, as PowerToys Run does.
+    pub fn register_alt_space(&self, id: i32) -> Result<()> {
+        self.hotkey(id, MOD_ALT, ' ')
+    }
+
+    fn hotkey(&self, id: i32, modifiers: HOT_KEY_MODIFIERS, key: char) -> Result<()> {
         let key = u32::from(key.to_ascii_uppercase());
         // SAFETY: takes plain values; the hotkey goes when the window does.
-        unsafe { RegisterHotKey(Some(self.0), id, modifiers, key) }
+        unsafe { RegisterHotKey(Some(self.0), id, modifiers | MOD_NOREPEAT, key) }
     }
 
     /// Show a menu at the mouse and return the chosen item's index.
@@ -293,20 +572,39 @@ impl Window {
             let menu = CreatePopupMenu().ok()?;
             for (i, item) in items.iter().enumerate() {
                 let _ = match item {
-                    Some(text) => AppendMenuW(menu, MF_STRING, i + 1, Wide::new(text).ptr()),
+                    // A lone "&" would otherwise underline the next letter.
+                    Some(text) => {
+                        let text = Wide::new(&text.replace('&', "&&"));
+                        AppendMenuW(menu, MF_STRING, i + 1, text.ptr())
+                    }
                     None => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
                 };
             }
-            let mut at = POINT::default();
-            let _ = GetCursorPos(&mut at);
+            let (x, y) = cursor();
             // Without this the menu stays open when the user clicks elsewhere.
             let _ = SetForegroundWindow(self.0);
-            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_LEFTALIGN;
-            let chosen = TrackPopupMenu(menu, flags, at.x, at.y, None, self.0, None).0;
+            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN;
+            let chosen = TrackPopupMenu(menu, flags, x, y, None, self.0, None).0;
             let _ = DestroyMenu(menu);
             usize::try_from(chosen).ok()?.checked_sub(1)
         }
     }
+}
+
+/// Where the mouse is on the screen.
+pub fn cursor() -> (i32, i32) {
+    let mut at = POINT::default();
+    // SAFETY: `at` is a live local.
+    let _ = unsafe { GetCursorPos(&mut at) };
+    (at.x, at.y)
+}
+
+pub fn ctrl_held() -> bool {
+    held(VK_CONTROL)
+}
+
+pub fn shift_held() -> bool {
+    held(VK_SHIFT)
 }
 
 /// The id Windows gives a named message in this session.

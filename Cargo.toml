@@ -5,6 +5,9 @@ members = [
     "crates/win",
     "apps/shell-core",
     "apps/taskbar",
+    "apps/launcher",
+    "apps/desktop",
+    "apps/indexer",
     "tools/setup",
     "tools/probe",
 ]
@@ -20,6 +23,9 @@ publish = false
 crate-common = { path = "crates/common" }
 crate-win = { path = "crates/win" }
 windows = "0.101"
+# The two parts of `windows` that its macros and Direct2D types name directly.
+windows-core = "0.101"
+windows-numerics = "0.101"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use crate_common::names::*;
-use windows::Win32::System::Shutdown::{ExitWindowsEx, EWX_LOGOFF, SHUTDOWN_REASON};
 
 use crate::registry::{self, Hive};
 use crate::{process, Result};
@@ -73,13 +72,11 @@ pub fn reset_failed_starts() -> Result<()> {
     registry::delete_user_value(CRATE_KEY, FAILED_STARTS_VALUE)
 }
 
-/// `%LOCALAPPDATA%\Crate\logs`
-pub fn log_dir() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join(r"Crate\logs"))
+/// `%LOCALAPPDATA%\Crate`, where settings and logs live.
+pub fn data_dir() -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Crate"))
 }
 
-/// Ask Windows to sign the user out. Apps still get to prompt about unsaved work.
-pub fn sign_out() -> Result<()> {
-    // SAFETY: takes plain values. EWX_LOGOFF needs no special privilege.
-    unsafe { ExitWindowsEx(EWX_LOGOFF, SHUTDOWN_REASON(0)) }
+pub fn log_dir() -> Option<PathBuf> {
+    Some(data_dir()?.join("logs"))
 }

@@ -1,4 +1,4 @@
-//! One bar per monitor, a clock, window buttons and the tray host.
+//! One bar per monitor, the tray, flyouts and notifications.
 //!
 //! Everything here is driven by events. When nothing changes, the process
 //! wakes once a minute to update the clock.
@@ -11,7 +11,15 @@ mod app;
 #[cfg(windows)]
 mod bar;
 #[cfg(windows)]
-mod theme;
+mod flyout;
+#[cfg(windows)]
+mod preview;
+#[cfg(windows)]
+mod toast;
+#[cfg(windows)]
+mod ui;
+#[cfg(windows)]
+mod worker;
 
 #[cfg(windows)]
 fn main() {

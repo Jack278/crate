@@ -16,10 +16,11 @@ use windows::Win32::System::JobObjects::{
 };
 use windows::Win32::System::ProcessStatus::{GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS_EX};
 use windows::Win32::System::Threading::{
-    CreateProcessW, GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess,
-    OpenProcessToken, QueryFullProcessImageNameW, ResumeThread, TerminateProcess, CREATE_SUSPENDED,
-    CREATE_UNICODE_ENVIRONMENT, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    CreateProcessW, GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, GetProcessTimes,
+    OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, ResumeThread, SetThreadPriority,
+    TerminateProcess, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_CREATION_FLAGS,
+    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
+    THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
 };
 
 use crate::sync::{Handle, Waitable};
@@ -124,6 +125,18 @@ fn create(command_line: &str, flags: PROCESS_CREATION_FLAGS) -> Result<(Child, H
     ))
 }
 
+/// Give way to everything else, disk access included, while `work` runs.
+pub fn in_background<T>(work: impl FnOnce() -> T) -> T {
+    // SAFETY: the pseudo handle is always valid. The end call undoes the begin
+    // call on the same thread.
+    unsafe {
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN);
+        let result = work();
+        let _ = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END);
+        result
+    }
+}
+
 /// Run a command line and let it go.
 pub fn launch(command_line: &str) -> Result<u32> {
     create(command_line, PROCESS_CREATION_FLAGS(0)).map(|(child, _)| child.pid)
@@ -162,7 +175,7 @@ pub fn is_elevated() -> Result<bool> {
     Ok(elevation.TokenIsElevated != 0)
 }
 
-fn open(pid: u32) -> Option<Handle> {
+pub(crate) fn open(pid: u32) -> Option<Handle> {
     // SAFETY: takes plain values. The handle is owned by the caller.
     unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
         .ok()

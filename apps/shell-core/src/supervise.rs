@@ -78,7 +78,7 @@ pub fn main() {
         Outcome::Broken
     });
     log.write(&format!("finished outcome={outcome:?}"));
-    // `supervise` has dropped its job by now, so our taskbar is gone and
+    // `supervise` has dropped its job by now, so our windows are gone and
     // Explorer will find the desktop free.
     if mode == Mode::Shell {
         recover(&log);
@@ -96,11 +96,81 @@ fn recover(log: &Log) {
     }
 }
 
+/// One supervised process.
+struct Part {
+    exe: &'static str,
+    /// Without a taskbar there is no way to get around, so losing it for good
+    /// means going back to Explorer. The other parts are only given up on.
+    essential: bool,
+    policy: RestartPolicy,
+    child: Option<Child>,
+    start_at: Option<Instant>,
+}
+
+impl Part {
+    fn new(exe: &'static str, essential: bool) -> Self {
+        Self {
+            exe,
+            essential,
+            policy: RestartPolicy::default(),
+            child: None,
+            start_at: Some(Instant::now()),
+        }
+    }
+
+    fn start(&mut self, job: &Job, mode: Mode, log: &Log) -> bool {
+        self.start_at = None;
+        let started = process::sibling(self.exe)
+            .map_err(|e| e.to_string())
+            .and_then(|exe| job.spawn(&exe, &[mode.as_arg()]).map_err(|e| e.to_string()));
+        match started {
+            Ok(child) => {
+                log.write(&format!("{} started pid={}", self.exe, child.pid));
+                self.child = Some(child);
+                true
+            }
+            Err(e) => {
+                log.write(&format!("{} did not start: {e}", self.exe));
+                false
+            }
+        }
+    }
+
+    /// Decide what to do after a crash. False if this part has been given up.
+    fn crashed(&mut self, now_ms: u64, log: &Log) -> bool {
+        let code = self.child.take().and_then(|c| c.exit_code());
+        let decision = self.policy.on_crash(now_ms);
+        log.write(&format!(
+            "{} ended code={code:x?} decision={decision:?}",
+            self.exe
+        ));
+        match decision {
+            Decision::RestartAfter(ms) => {
+                self.start_at = Some(Instant::now() + Duration::from_millis(ms));
+                true
+            }
+            Decision::GiveUp => false,
+        }
+    }
+}
+
+enum Waiting {
+    Stop,
+    Ready,
+    Exit(usize),
+}
+
 fn supervise(log: &Log, mode: Mode) -> Result<Outcome> {
     let hotkeys = Rc::new(Hotkeys {
         recover: Cell::new(false),
     });
-    let control = window::create("Crate.Core", Kind::Hidden, Rect::default(), hotkeys.clone())?;
+    let control = window::create(
+        "Crate.Core",
+        Kind::Hidden,
+        Rect::default(),
+        false,
+        hotkeys.clone(),
+    )?;
     if let Err(e) = control.register_recovery_hotkey(RECOVERY_HOTKEY, 'E') {
         log.write(&format!("recovery hotkey unavailable: {e}"));
     }
@@ -109,32 +179,31 @@ fn supervise(log: &Log, mode: Mode) -> Result<Outcome> {
     let ready = Event::create(TASKBAR_READY_EVENT)?;
     let job = Job::new()?;
     let clock = Instant::now();
-    let mut policy = RestartPolicy::default();
 
-    let mut taskbar: Option<Child> = None;
-    let mut start_at = Some(Instant::now());
+    let mut parts = vec![Part::new(TASKBAR_EXE, true), Part::new(LAUNCHER_EXE, false)];
+    if mode == Mode::Shell {
+        // Next to Explorer there is a desktop already.
+        parts.push(Part::new(DESKTOP_EXE, false));
+    }
     let mut ready_by: Option<Instant> = None;
     let mut healthy_at: Option<Instant> = None;
     let mut started_apps = false;
 
     loop {
         let now = Instant::now();
-        let mut crashed = false;
-
-        if start_at.is_some_and(|t| t <= now) {
-            start_at = None;
-            ready.reset()?;
-            let exe = process::sibling(TASKBAR_EXE).map_err(|_| crate_win::Error::from_thread())?;
-            match job.spawn(&exe, &[mode.as_arg()]) {
-                Ok(child) => {
-                    log.write(&format!("taskbar started pid={}", child.pid));
-                    taskbar = Some(child);
-                    ready_by = Some(now + READY_DEADLINE);
-                }
-                Err(e) => {
-                    log.write(&format!("taskbar did not start: {e}"));
-                    crashed = true;
-                }
+        let mut crashed = Vec::new();
+        for (i, part) in parts.iter_mut().enumerate() {
+            if part.start_at.is_none_or(|t| t > now) {
+                continue;
+            }
+            if part.essential {
+                ready.reset()?;
+                healthy_at = None;
+            }
+            if !part.start(&job, mode, log) {
+                crashed.push(i);
+            } else if part.essential {
+                ready_by = Some(now + READY_DEADLINE);
             }
         }
         if ready_by.is_some_and(|t| t <= now) {
@@ -149,19 +218,26 @@ fn supervise(log: &Log, mode: Mode) -> Result<Outcome> {
             }
         }
 
-        if !crashed {
+        if crashed.is_empty() {
             let mut objects: Vec<&dyn Waitable> = vec![&stop];
-            let mut names = vec!["stop"];
-            if let Some(child) = &taskbar {
-                objects.push(child);
-                names.push("exit");
-            }
+            let mut meaning = vec![Waiting::Stop];
             if ready_by.is_some() {
                 objects.push(&ready);
-                names.push("ready");
+                meaning.push(Waiting::Ready);
+            }
+            for (i, part) in parts.iter().enumerate() {
+                if let Some(child) = &part.child {
+                    objects.push(child);
+                    meaning.push(Waiting::Exit(i));
+                }
             }
             // With no deadline pending this sleeps until something happens.
-            let next = [start_at, ready_by, healthy_at].into_iter().flatten().min();
+            let next = parts
+                .iter()
+                .map(|p| p.start_at)
+                .chain([ready_by, healthy_at])
+                .flatten()
+                .min();
             let timeout = next.map(|t| t.saturating_duration_since(Instant::now()));
             match wait(&objects, timeout)? {
                 Wake::Timeout => {}
@@ -171,10 +247,10 @@ fn supervise(log: &Log, mode: Mode) -> Result<Outcome> {
                         return Ok(Outcome::Stop);
                     }
                 }
-                Wake::Object(i) => match names[i] {
-                    "stop" => return Ok(Outcome::Stop),
-                    "exit" => crashed = true,
-                    _ => {
+                Wake::Object(at) => match meaning[at] {
+                    Waiting::Stop => return Ok(Outcome::Stop),
+                    Waiting::Exit(i) => crashed.push(i),
+                    Waiting::Ready => {
                         ready_by = None;
                         healthy_at = Some(Instant::now() + HEALTHY_AFTER);
                         log.write("trace taskbar_ready");
@@ -187,19 +263,15 @@ fn supervise(log: &Log, mode: Mode) -> Result<Outcome> {
             }
         }
 
-        if crashed {
-            let code = taskbar.take().and_then(|c| c.exit_code());
-            ready_by = None;
-            healthy_at = None;
-            let decision = policy.on_crash(clock.elapsed().as_millis() as u64);
-            log.write(&format!(
-                "taskbar ended code={code:x?} decision={decision:?}"
-            ));
-            match decision {
-                Decision::RestartAfter(ms) => {
-                    start_at = Some(Instant::now() + Duration::from_millis(ms));
-                }
-                Decision::GiveUp => return Ok(Outcome::Broken),
+        for i in crashed {
+            let part = &mut parts[i];
+            if part.essential {
+                ready_by = None;
+                healthy_at = None;
+            }
+            let keep = part.crashed(clock.elapsed().as_millis() as u64, log);
+            if !keep && part.essential {
+                return Ok(Outcome::Broken);
             }
         }
     }

@@ -5,12 +5,24 @@
 
 #![forbid(unsafe_code)]
 
+pub mod calc;
 pub mod clock;
+pub mod edit;
+pub mod grid;
+pub mod groups;
+pub mod index;
 pub mod layout;
 pub mod log;
 pub mod names;
+pub mod notify;
+pub mod placement;
+pub mod protocol;
+pub mod rank;
+pub mod settings_pages;
 pub mod startup;
+pub mod store;
 pub mod supervisor;
 pub mod tray;
 pub mod vm;
+pub mod wifi;
 pub mod windows_list;

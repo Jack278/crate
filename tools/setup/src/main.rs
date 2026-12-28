@@ -23,7 +23,7 @@ mod imp {
     use crate_common::names::*;
     use crate_common::vm::looks_virtual;
     use crate_win::registry::{self, Hive};
-    use crate_win::{process, session};
+    use crate_win::{process, service, session};
 
     const USAGE: &str = "\
 crate-setup: use Crate as your Windows shell
@@ -31,6 +31,11 @@ crate-setup: use Crate as your Windows shell
   crate-setup status       Show which shell is active. Changes nothing.
   crate-setup install      Use Crate from your next sign-in.
   crate-setup uninstall    Go back to Explorer from your next sign-in.
+
+These two need a prompt that runs as administrator:
+
+  crate-setup install-indexer      Index all file names for faster search.
+  crate-setup uninstall-indexer    Remove the index service again.
 
 Crate is an early prototype, so install refuses to run on a real computer.
 Add --allow-physical to override that.
@@ -48,6 +53,8 @@ If you are ever stuck without a taskbar:
             Some("status") => status(),
             Some("install") => install(args.iter().any(|a| a == "--allow-physical")),
             Some("uninstall") => uninstall(),
+            Some("install-indexer") => install_indexer(),
+            Some("uninstall-indexer") => uninstall_indexer(),
             _ => {
                 println!("{USAGE}");
                 return ExitCode::SUCCESS;
@@ -158,6 +165,64 @@ If you are ever stuck without a taskbar:
                 target.display()
             );
         }
+        Ok(())
+    }
+
+    /// Only administrators can write here. The service runs with full rights,
+    /// so its program must never sit in a folder that the user can change.
+    fn service_dir() -> Result<PathBuf, String> {
+        std::env::var_os("ProgramFiles")
+            .map(|d| PathBuf::from(d).join("Crate"))
+            .ok_or_else(|| "ProgramFiles is not set".into())
+    }
+
+    fn need_administrator() -> Outcome {
+        match process::is_elevated() {
+            Ok(true) => Ok(()),
+            _ => Err("this needs a prompt that runs as administrator".into()),
+        }
+    }
+
+    fn install_indexer() -> Outcome {
+        need_administrator()?;
+        let source = process::sibling(INDEXER_EXE).map_err(|e| e.to_string())?;
+        let folder = service_dir()?;
+        let target = folder.join(INDEXER_EXE);
+        // A running service locks its own file.
+        service::uninstall(INDEXER_SERVICE).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        copy_when_free(&source, &target)?;
+        service::install(INDEXER_SERVICE, INDEXER_TITLE, &target).map_err(|e| e.to_string())?;
+        println!("The index service is running. It holds file names only, in memory.");
+        Ok(())
+    }
+
+    /// A service takes a moment to let go of its file after it stops.
+    fn copy_when_free(source: &Path, target: &Path) -> Outcome {
+        let mut last = String::new();
+        for _ in 0..20 {
+            match std::fs::copy(source, target) {
+                Ok(_) => return Ok(()),
+                Err(e) => last = e.to_string(),
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        Err(format!("could not copy {INDEXER_EXE}: {last}"))
+    }
+
+    fn uninstall_indexer() -> Outcome {
+        need_administrator()?;
+        service::uninstall(INDEXER_SERVICE).map_err(|e| e.to_string())?;
+        let folder = service_dir()?;
+        let target = folder.join(INDEXER_EXE);
+        for _ in 0..20 {
+            if !target.exists() || std::fs::remove_file(&target).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let _ = std::fs::remove_dir(&folder);
+        println!("The index service has been removed.");
         Ok(())
     }
 }

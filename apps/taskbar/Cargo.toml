@@ -1,6 +1,6 @@
 [package]
 name = "crate-taskbar"
-description = "Crate's taskbar and tray host"
+description = "Crate's taskbar, tray, flyouts and notifications"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

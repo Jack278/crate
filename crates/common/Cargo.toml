@@ -7,5 +7,12 @@ rust-version.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[dependencies]
+memchr = "2"
+
+[[bench]]
+name = "search"
+harness = false
+
 [lints]
 workspace = true

@@ -2,11 +2,32 @@
 
 pub const SHELL_CORE_EXE: &str = "crate-shell-core.exe";
 pub const TASKBAR_EXE: &str = "crate-taskbar.exe";
+pub const LAUNCHER_EXE: &str = "crate-launcher.exe";
+pub const DESKTOP_EXE: &str = "crate-desktop.exe";
+pub const INDEXER_EXE: &str = "crate-indexer.exe";
 pub const SETUP_EXE: &str = "crate-setup.exe";
 pub const PROBE_EXE: &str = "crate-probe.exe";
 
 /// Every executable that makes up an installation.
-pub const ALL_EXES: [&str; 4] = [SHELL_CORE_EXE, TASKBAR_EXE, SETUP_EXE, PROBE_EXE];
+pub const ALL_EXES: [&str; 7] = [
+    SHELL_CORE_EXE,
+    TASKBAR_EXE,
+    LAUNCHER_EXE,
+    DESKTOP_EXE,
+    INDEXER_EXE,
+    SETUP_EXE,
+    PROBE_EXE,
+];
+
+pub const INDEXER_SERVICE: &str = "CrateIndexer";
+pub const INDEXER_TITLE: &str = "Crate file name index";
+
+/// Broadcast when Start should open, for example from the taskbar button.
+pub const OPEN_START_MESSAGE: &str = "Crate.OpenStart";
+/// Broadcast after another process changed the taskbar's pinned apps.
+pub const PINS_MESSAGE: &str = "Crate.PinsChanged";
+/// Settings files shared between processes.
+pub const TASKBAR_PINS: &str = "taskbar-pins";
 
 /// Set by the taskbar once its first frame is on screen.
 pub const TASKBAR_READY_EVENT: &str = r"Local\Crate.Taskbar.Ready";

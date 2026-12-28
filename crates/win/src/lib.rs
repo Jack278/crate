@@ -5,15 +5,31 @@
 
 #![cfg(windows)]
 
+pub mod apps;
+pub mod audio;
+pub mod clipboard;
+pub mod com;
+pub mod dragdrop;
 pub mod draw;
+pub mod files;
+pub mod icons;
+pub mod keyboard;
+pub mod mailbox;
 pub mod monitor;
+pub mod ntfs;
+pub mod pipe;
+pub mod power;
 pub mod probe;
 pub mod process;
 pub mod registry;
+pub mod service;
 pub mod session;
 pub mod shell;
 pub mod sync;
 pub mod text;
+pub mod theme;
+pub mod toasts;
 pub mod window;
+pub mod wlan;
 
 pub use windows::core::{Error, Result};

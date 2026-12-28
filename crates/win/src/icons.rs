@@ -1,0 +1,225 @@
+//! Turning icons and pictures into `Image`s.
+//!
+//! These calls can touch disk, COM and other processes. Never use them on a
+//! user interface thread.
+
+use std::mem::size_of;
+
+use windows::core::Interface;
+use windows::Win32::Foundation::{GENERIC_READ, HWND, LPARAM, SIZE, WPARAM};
+use windows::Win32::Graphics::Gdi::{
+    CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, BITMAP, BITMAPINFO,
+    BITMAPINFOHEADER, DIB_RGB_COLORS, HBITMAP,
+};
+use windows::Win32::Graphics::Imaging::{
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
+    WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
+    WICDecodeMetadataCacheOnDemand,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
+    SIIGBF_RESIZETOFIT,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClassLongPtrW, GetIconInfo, SendMessageTimeoutW, GCLP_HICON, HICON, ICONINFO, ICON_BIG,
+    ICON_SMALL2, SMTO_ABORTIFHUNG, WM_GETICON,
+};
+
+use crate::draw::Image;
+use crate::shell::AppWindow;
+use crate::text::Wide;
+
+struct OwnedBitmap(HBITMAP);
+
+impl Drop for OwnedBitmap {
+    fn drop(&mut self) {
+        // SAFETY: we own the bitmap and this is its last use.
+        let _ = unsafe { DeleteObject(self.0.into()) };
+    }
+}
+
+/// Copy a bitmap as top-down 32-bit rows.
+fn pixels(bitmap: HBITMAP) -> Option<(u32, u32, Vec<u8>)> {
+    let mut shape = BITMAP::default();
+    // SAFETY: the size passed matches `shape`, and the row buffer is exactly
+    // as large as the header describes. The device context is released again.
+    unsafe {
+        let size = size_of::<BITMAP>() as i32;
+        if GetObjectW(bitmap.into(), size, Some((&raw mut shape).cast())) == 0 {
+            return None;
+        }
+        let (width, height) = (shape.bmWidth, shape.bmHeight.abs());
+        if !(1..=8192).contains(&width) || !(1..=8192).contains(&height) {
+            return None;
+        }
+        let mut info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut data = vec![0u8; width as usize * height as usize * 4];
+        let dc = CreateCompatibleDC(None);
+        let rows = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            height as u32,
+            Some(data.as_mut_ptr().cast()),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        let _ = DeleteDC(dc);
+        (rows == height).then_some((width as u32, height as u32, data))
+    }
+}
+
+fn premultiply(data: &mut [u8]) {
+    for p in data.chunks_exact_mut(4) {
+        let a = u16::from(p[3]);
+        for c in &mut p[..3] {
+            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+}
+
+/// Convert an icon. The caller keeps ownership of it.
+pub(crate) fn from_hicon(icon: HICON) -> Option<Image> {
+    let mut info = ICONINFO::default();
+    // SAFETY: `info` is a live local. On success we own both bitmaps, and the
+    // guards below free them on every path. A stale icon makes this fail.
+    unsafe { GetIconInfo(icon, &mut info) }.ok()?;
+    let mask = OwnedBitmap(info.hbmMask);
+    let colour = OwnedBitmap(info.hbmColor);
+    // Black and white icons have no colour bitmap. They are too rare to matter.
+    if colour.0.is_invalid() {
+        return None;
+    }
+    let (width, height, mut data) = pixels(colour.0)?;
+    if data.chunks_exact(4).all(|p| p[3] == 0) {
+        // An old icon without transparency. Its mask is white where it is clear.
+        let (_, _, mask) = pixels(mask.0)?;
+        for (p, m) in data.chunks_exact_mut(4).zip(mask.chunks_exact(4)) {
+            p[3] = if m[0] == 0 { 255 } else { 0 };
+        }
+    }
+    premultiply(&mut data);
+    Image::new(width, height, data)
+}
+
+/// A tray icon handle from another process, as sent over WM_COPYDATA.
+pub fn from_tray(handle: u32) -> Option<Image> {
+    from_hicon(HICON(handle as i32 as isize as *mut _))
+}
+
+/// The icon a window shows. A hung window is skipped after a short wait.
+pub fn from_window(window: AppWindow) -> Option<Image> {
+    let hwnd: HWND = window.hwnd();
+    for size in [ICON_BIG, ICON_SMALL2] {
+        let mut icon = 0usize;
+        // SAFETY: `icon` is a live local. WM_GETICON carries no pointers.
+        unsafe {
+            SendMessageTimeoutW(
+                hwnd,
+                WM_GETICON,
+                WPARAM(size as usize),
+                LPARAM(0),
+                SMTO_ABORTIFHUNG,
+                100,
+                Some(&mut icon),
+            )
+        };
+        if let Some(image) = from_hicon(HICON(icon as *mut _)) {
+            return Some(image);
+        }
+    }
+    // SAFETY: takes plain values.
+    let icon = unsafe { GetClassLongPtrW(hwnd, GCLP_HICON) };
+    from_hicon(HICON(icon as *mut _))
+}
+
+/// The icon or thumbnail for a file, folder or `shell:` address.
+/// Needs `Com::for_shell` on this thread.
+pub fn from_path(path: &str, size: i32, thumbnail: bool) -> Option<Image> {
+    let path = Wide::new(path);
+    let mut flags = SIIGBF_RESIZETOFIT | SIIGBF_BIGGERSIZEOK;
+    if !thumbnail {
+        flags |= SIIGBF_ICONONLY;
+    }
+    // SAFETY: `path` is live, and we own the bitmap that comes back.
+    let bitmap = unsafe {
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(path.ptr(), None).ok()?;
+        OwnedBitmap(factory.GetImage(SIZE { cx: size, cy: size }, flags).ok()?)
+    };
+    let (width, height, mut data) = pixels(bitmap.0)?;
+    if data.iter().all(|b| *b == 0) {
+        return None;
+    }
+    if data.chunks_exact(4).all(|p| p[3] == 0) {
+        data.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    } else if data
+        .chunks_exact(4)
+        .any(|p| p[..3].iter().any(|c| *c > p[3]))
+    {
+        // The shell returns both kinds. A colour above its alpha gives it away.
+        premultiply(&mut data);
+    }
+    Image::new(width, height, data)
+}
+
+/// Read a picture file and shrink it to cover `width` by `height`.
+/// Needs COM on this thread.
+pub fn from_picture(path: &str, width: u32, height: u32) -> Option<Image> {
+    let path = Wide::new(path);
+    // SAFETY: every pointer is to a live local, and the pixel buffer is sized
+    // from the same width and height that are passed with it.
+    unsafe {
+        let wic: IWICImagingFactory =
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).ok()?;
+        let decoder = wic
+            .CreateDecoderFromFilename(
+                path.ptr(),
+                None,
+                GENERIC_READ,
+                WICDecodeMetadataCacheOnDemand,
+            )
+            .ok()?;
+        let frame = decoder.GetFrame(0).ok()?;
+        let (mut w, mut h) = (0u32, 0u32);
+        frame.GetSize(&mut w, &mut h).ok()?;
+        if w == 0 || h == 0 {
+            return None;
+        }
+        // Never enlarge here: the graphics card does that for free.
+        let scale = (width as f64 / w as f64)
+            .max(height as f64 / h as f64)
+            .min(1.0);
+        let w = ((w as f64 * scale).round() as u32).clamp(1, 16_384);
+        let h = ((h as f64 * scale).round() as u32).clamp(1, 16_384);
+        let scaler = wic.CreateBitmapScaler().ok()?;
+        scaler
+            .Initialize(&frame, w, h, WICBitmapInterpolationModeFant)
+            .ok()?;
+        let converter = wic.CreateFormatConverter().ok()?;
+        converter
+            .Initialize(
+                &scaler,
+                &GUID_WICPixelFormat32bppPBGRA,
+                WICBitmapDitherTypeNone,
+                None,
+                0.0,
+                WICBitmapPaletteTypeCustom,
+            )
+            .ok()?;
+        let source: windows::Win32::Graphics::Imaging::IWICBitmapSource = converter.cast().ok()?;
+        let mut data = vec![0u8; w as usize * h as usize * 4];
+        source.CopyPixels(std::ptr::null(), w * 4, &mut data).ok()?;
+        Image::new(w, h, data)
+    }
+}

@@ -8,12 +8,15 @@
 //! `crate-probe tray` checks the real thing end to end.
 
 pub const COPYDATA_TRAY: usize = 1;
+/// The same, for `Shell_NotifyIconGetRect`.
+pub const COPYDATA_WHERE: usize = 3;
 const SIGNATURE: u32 = 0x3475_3423;
 
 const NIF_MESSAGE: u32 = 0x01;
 const NIF_ICON: u32 = 0x02;
 const NIF_TIP: u32 = 0x04;
 const NIF_STATE: u32 = 0x08;
+const NIF_INFO: u32 = 0x10;
 const NIF_GUID: u32 = 0x20;
 const NIS_HIDDEN: u32 = 0x01;
 
@@ -29,7 +32,8 @@ const OFF_STATE: usize = OFF_TIP + TIP_CHARS * 2;
 const OFF_STATE_MASK: usize = OFF_STATE + 4;
 const OFF_INFO: usize = OFF_STATE_MASK + 4;
 const OFF_VERSION: usize = OFF_INFO + 256 * 2;
-const OFF_GUID: usize = OFF_VERSION + 4 + 64 * 2 + 4;
+const OFF_INFO_TITLE: usize = OFF_VERSION + 4;
+const OFF_GUID: usize = OFF_INFO_TITLE + 64 * 2 + 4;
 const MIN_LEN: usize = OFF_GUID + 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,12 +62,55 @@ pub struct TrayMessage {
     pub icon: Option<u32>,
     pub tip: Option<String>,
     pub hidden: Option<bool>,
+    /// The title and text of a balloon, which Crate shows as a notification.
+    pub balloon: Option<(String, String)>,
     pub version: u32,
+}
+
+fn text_at(data: &[u8], from: usize, to: usize) -> String {
+    let units: Vec<u16> = data[from..to]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|&u| u != 0)
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
     let raw = bytes.get(at..at + 4)?;
     Some(u32::from_le_bytes(raw.try_into().ok()?))
+}
+
+/// Windows asks where an icon is in two halves. The second is a size, not a
+/// corner: a test with `Shell_NotifyIconGetRect` on Windows 11 showed that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Part {
+    TopLeft,
+    Size,
+}
+
+/// Parse the question behind `Shell_NotifyIconGetRect`: where is my icon?
+pub fn parse_where(payload: &[u8]) -> Option<(IconKey, Part)> {
+    let part = match u32_at(payload, 4)? {
+        1 => Part::TopLeft,
+        2 => Part::Size,
+        _ => return None,
+    };
+    let guid: [u8; 16] = payload.get(24..40)?.try_into().ok()?;
+    let key = if guid == [0; 16] {
+        IconKey::Window {
+            hwnd: u32_at(payload, 16)?,
+            id: u32_at(payload, 20)?,
+        }
+    } else {
+        IconKey::Guid(guid)
+    };
+    (u32_at(payload, 0)? == SIGNATURE).then_some((key, part))
+}
+
+/// The answer to that question: two signed 16-bit numbers in one.
+pub fn pack_point(x: i32, y: i32) -> isize {
+    (((y as u32 & 0xffff) << 16) | (x as u32 & 0xffff)) as isize
 }
 
 /// Parse a `WM_COPYDATA` payload. `None` means "not something we understand".
@@ -93,14 +140,16 @@ pub fn parse(payload: &[u8]) -> Option<TrayMessage> {
     } else {
         IconKey::Window { hwnd, id }
     };
-    let tip = has(NIF_TIP).then(|| {
-        let units: Vec<u16> = data[OFF_TIP..OFF_STATE]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .take_while(|&u| u != 0)
-            .collect();
-        String::from_utf16_lossy(&units)
-    });
+    let tip = has(NIF_TIP).then(|| text_at(data, OFF_TIP, OFF_STATE));
+    let balloon = has(NIF_INFO)
+        .then(|| {
+            (
+                text_at(data, OFF_INFO_TITLE, OFF_GUID - 4),
+                text_at(data, OFF_INFO, OFF_VERSION),
+            )
+        })
+        // An empty text is how an app takes its balloon down again.
+        .filter(|(_, text)| !text.is_empty());
     let hidden = if has(NIF_STATE) && u32_at(data, OFF_STATE_MASK)? & NIS_HIDDEN != 0 {
         Some(u32_at(data, OFF_STATE)? & NIS_HIDDEN != 0)
     } else {
@@ -117,6 +166,7 @@ pub fn parse(payload: &[u8]) -> Option<TrayMessage> {
         icon: has(NIF_ICON).then(|| u32_at(data, OFF_ICON)).flatten(),
         tip,
         hidden,
+        balloon,
         version: u32_at(data, OFF_VERSION)?,
     })
 }
@@ -193,14 +243,153 @@ impl TrayModel {
         self.icons.len() != before
     }
 
+    pub fn contains(&self, key: &IconKey) -> bool {
+        self.icons.iter().any(|i| i.key == *key)
+    }
+
     pub fn visible(&self) -> impl Iterator<Item = &TrayIcon> {
         self.icons.iter().filter(|i| !i.hidden)
+    }
+}
+
+/// What the user did to an icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Click {
+    Left,
+    Double,
+    Right,
+}
+
+/// The callback messages an app expects, as (wParam, lParam) pairs. `x` and
+/// `y` are screen coordinates. The format depends on the version the app asked
+/// for with `NIM_SETVERSION`, as documented for `Shell_NotifyIcon`.
+pub fn click_messages(icon: &TrayIcon, click: Click, x: i32, y: i32) -> Vec<(usize, isize)> {
+    const WM_CONTEXTMENU: u32 = 0x007B;
+    const WM_LBUTTONDOWN: u32 = 0x0201;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_LBUTTONDBLCLK: u32 = 0x0203;
+    const WM_RBUTTONDOWN: u32 = 0x0204;
+    const WM_RBUTTONUP: u32 = 0x0205;
+    const NIN_SELECT: u32 = 0x0400;
+
+    let mut events = match click {
+        Click::Left => vec![WM_LBUTTONDOWN, WM_LBUTTONUP],
+        Click::Double => vec![WM_LBUTTONDBLCLK, WM_LBUTTONUP],
+        Click::Right => vec![WM_RBUTTONDOWN, WM_RBUTTONUP],
+    };
+    if icon.version >= 3 {
+        match click {
+            Click::Left => events.push(NIN_SELECT),
+            Click::Right => events.push(WM_CONTEXTMENU),
+            Click::Double => {}
+        }
+    }
+    events
+        .into_iter()
+        .map(|event| {
+            if icon.version >= 4 {
+                let at = (x as u16 as usize) | ((y as u16 as usize) << 16);
+                (at, ((event & 0xffff) | (icon.id << 16)) as i32 as isize)
+            } else {
+                (icon.id as usize, event as isize)
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Area {
+    Visible,
+    Overflow,
+}
+
+/// Which icons are on the bar and which are tucked away. Identities are kept
+/// for apps that are not running, so the layout survives restarts.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TrayOrder {
+    visible: Vec<String>,
+    overflow: Vec<String>,
+}
+
+impl TrayOrder {
+    pub fn from_lines(lines: &[String]) -> Self {
+        let pick = |mark: char| {
+            lines
+                .iter()
+                .filter_map(|l| l.strip_prefix(mark).map(str::to_string))
+                .collect()
+        };
+        Self {
+            visible: pick('+'),
+            overflow: pick('-'),
+        }
+    }
+
+    pub fn to_lines(&self) -> Vec<String> {
+        let mark = |mark: char, list: &[String]| -> Vec<String> {
+            list.iter().map(|i| format!("{mark}{i}")).collect()
+        };
+        [mark('+', &self.visible), mark('-', &self.overflow)].concat()
+    }
+
+    fn list(&mut self, area: Area) -> &mut Vec<String> {
+        match area {
+            Area::Visible => &mut self.visible,
+            Area::Overflow => &mut self.overflow,
+        }
+    }
+
+    /// Positions in `running` for the bar and for the overflow, in order.
+    /// Icons never seen before join the end of the bar.
+    pub fn split(&mut self, running: &[String]) -> (Vec<usize>, Vec<usize>) {
+        for id in running {
+            if !self.visible.contains(id) && !self.overflow.contains(id) {
+                self.visible.push(id.clone());
+            }
+        }
+        let pick = |list: &[String]| {
+            list.iter()
+                .filter_map(|id| running.iter().position(|r| r == id))
+                .collect()
+        };
+        (pick(&self.visible), pick(&self.overflow))
+    }
+
+    /// Move an icon so that it sits before `before`, or last if `None`.
+    pub fn place(&mut self, id: &str, area: Area, before: Option<&str>) {
+        if before == Some(id) {
+            return;
+        }
+        self.visible.retain(|i| i != id);
+        self.overflow.retain(|i| i != id);
+        let list = self.list(area);
+        let at = before
+            .and_then(|b| list.iter().position(|i| i == b))
+            .unwrap_or(list.len());
+        list.insert(at, id.to_string());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_where_an_icon_is() {
+        let mut p = vec![0u8; 40];
+        p[0..4].copy_from_slice(&SIGNATURE.to_le_bytes());
+        p[4] = 2;
+        p[16] = 7;
+        p[20] = 9;
+        let key = IconKey::Window { hwnd: 7, id: 9 };
+        assert_eq!(parse_where(&p), Some((key, Part::Size)));
+        p[24] = 1;
+        assert!(matches!(parse_where(&p), Some((IconKey::Guid(_), _))));
+        assert_eq!(parse_where(&p[..30]), None);
+        p[4] = 9;
+        assert_eq!(parse_where(&p), None);
+        assert_eq!(pack_point(-2, 1), 0x1_fffe);
+    }
 
     fn payload(command: u32, hwnd: u32, id: u32, flags: u32, tip: &str) -> Vec<u8> {
         let mut data = vec![0u8; MIN_LEN + 4];
@@ -269,6 +458,51 @@ mod tests {
         assert_eq!((icon.tip.as_str(), icon.version), ("two", 4));
         assert!(send(&mut t, 2, ""));
         assert_eq!(t.visible().count(), 0);
+    }
+
+    #[test]
+    fn balloons_are_read_and_cancelled() {
+        let mut p = payload(1, 1, 1, NIF_INFO, "");
+        for (i, u) in "Low battery".encode_utf16().enumerate() {
+            p[8 + OFF_INFO + i * 2..][..2].copy_from_slice(&u.to_le_bytes());
+        }
+        for (i, u) in "Power".encode_utf16().enumerate() {
+            p[8 + OFF_INFO_TITLE + i * 2..][..2].copy_from_slice(&u.to_le_bytes());
+        }
+        let m = parse(&p).unwrap();
+        assert_eq!(m.balloon, Some(("Power".into(), "Low battery".into())));
+        assert_eq!(
+            parse(&payload(1, 1, 1, NIF_INFO, "")).unwrap().balloon,
+            None
+        );
+    }
+
+    #[test]
+    fn clicks_use_the_format_the_app_asked_for() {
+        let mut t = TrayModel::default();
+        t.apply(parse(&payload(0, 1, 7, ALL, "a")).unwrap());
+        let mut icon = t.visible().next().unwrap().clone();
+        assert_eq!(
+            click_messages(&icon, Click::Right, 1, 2),
+            [(7, 0x204), (7, 0x205)]
+        );
+        icon.version = 4;
+        let m = click_messages(&icon, Click::Right, -1, 2);
+        assert_eq!(m.last(), Some(&(0x0002_ffff, 0x0007_007b)));
+    }
+
+    #[test]
+    fn tray_layout_survives_a_restart() {
+        let ids = |s: &[&str]| -> Vec<String> { s.iter().map(|s| s.to_string()).collect() };
+        let mut o = TrayOrder::default();
+        o.split(&ids(&["a", "b", "c"]));
+        o.place("a", Area::Overflow, None);
+        o.place("c", Area::Visible, Some("b"));
+        o.place("b", Area::Visible, Some("b"));
+        let mut o = TrayOrder::from_lines(&o.to_lines());
+        // "a" is not running at first, and "d" is new.
+        assert_eq!(o.split(&ids(&["b", "c", "d"])), (vec![1, 0, 2], vec![]));
+        assert_eq!(o.split(&ids(&["a", "b"])), (vec![1], vec![0]));
     }
 
     #[test]

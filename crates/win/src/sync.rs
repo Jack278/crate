@@ -43,7 +43,23 @@ pub trait Waitable {
 /// A named, manual-reset event.
 pub struct Event(Handle);
 
+// SAFETY: kernel handles work from any thread, and `Handle` has no other state.
+unsafe impl Send for Handle {}
+// SAFETY: every call made through a shared handle is safe to make at once.
+unsafe impl Sync for Handle {}
+
 impl Event {
+    pub fn unnamed() -> Result<Self> {
+        // SAFETY: takes no pointers.
+        let raw = unsafe { CreateEventW(None, true, false, None) }?;
+        Ok(Self(Handle::own(raw)))
+    }
+
+    pub fn set(&self) -> Result<()> {
+        // SAFETY: the handle is owned and open.
+        unsafe { SetEvent(self.0.raw()) }
+    }
+
     pub fn create(name: &str) -> Result<Self> {
         let name = Wide::new(name);
         // SAFETY: `name` is live and NUL-terminated.

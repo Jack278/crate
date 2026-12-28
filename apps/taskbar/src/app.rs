@@ -1,52 +1,116 @@
-//! State shared by every bar, and the hidden window that feeds it.
+//! State shared by every bar and flyout, and the hidden window that feeds it.
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender};
 
 use crate_common::clock::ms_until_next_minute;
-use crate_common::layout::{bar_rect, Rect};
+use crate_common::groups::{Group, Order};
+use crate_common::layout::{bar_rect, scale, Rect};
 use crate_common::log::Log;
 use crate_common::names::*;
-use crate_common::tray::{self, TrayModel};
+use crate_common::notify::Notifications;
+use crate_common::placement::Placements;
+use crate_common::store::Store;
+use crate_common::tray::{self, Area, Click, Command, IconKey, Part, TrayModel, TrayOrder};
 use crate_common::windows_list::merge_order;
-use crate_win::draw::Factory;
+use crate_win::apps::{self, App as InstalledApp};
+use crate_win::com::Com;
+use crate_win::draw::{Factory, Image};
+use crate_win::mailbox::mailbox;
 use crate_win::monitor::{self, Monitor};
-use crate_win::shell::{self, AppWindow};
+use crate_win::shell::{self, AppWindow, Placement};
 use crate_win::sync::Event;
 use crate_win::text::local_now;
+use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Kind, Message, OwnedWindow, Window};
-use crate_win::{session, Result};
+use crate_win::{audio, dragdrop, icons, session, toasts, wlan, Result};
 
-use crate::bar::Bar;
-use crate::theme::Theme;
+use crate::bar::{Bar, BarDrop};
+use crate::flyout::{Content, Flyout};
+use crate::preview::Preview;
+use crate::toast::Toasts;
+use crate::worker::{self, Job, Update};
 
 const TIMER_CLOCK: usize = 1;
 const TIMER_WINDOWS: usize = 2;
 const TIMER_REBUILD: usize = 3;
+const TIMER_RESTORE: usize = 4;
+const POST_MAIL: usize = 1;
+const POST_MOVED: usize = 2;
 /// Window events come in bursts. One refresh this long after the first is
 /// enough, and still feels immediate.
 const BURST_MS: u32 = 30;
+/// Monitors settle one by one after docking. Restore windows after the last.
+const SETTLE_MS: u32 = 1_500;
 
-pub struct Button {
-    pub window: AppWindow,
-    pub title: String,
+pub struct TrayIcon {
+    pub id: String,
+    pub image: Option<Rc<Image>>,
+    pub icon: tray::TrayIcon,
+}
+
+struct TrayPicture {
+    key: IconKey,
+    id: String,
+    image: Option<Rc<Image>>,
+}
+
+struct BarWindow {
+    /// Declared first, so that it is dropped before its window.
+    _drop: Option<dragdrop::Registration>,
+    window: OwnedWindow,
+    monitor: Monitor,
+    topmost: Cell<bool>,
 }
 
 pub struct App {
     pub mode: Mode,
     pub factory: Factory,
     pub theme: Cell<Theme>,
-    pub buttons: RefCell<Vec<Button>>,
+    pub groups: RefCell<Vec<Group<AppWindow>>>,
     pub active: Cell<Option<AppWindow>>,
-    pub tray: RefCell<TrayModel>,
+    /// Windows asking for attention, by `AppWindow::key`.
+    pub flashing: RefCell<HashSet<isize>>,
     pub clock: RefCell<(String, String)>,
-    bars: RefCell<Vec<OwnedWindow>>,
-    control: OnceCell<Window>,
+    pub audio: RefCell<audio::State>,
+    pub wifi: RefCell<wlan::State>,
+    pub notifications: RefCell<Notifications>,
+    pub flyout: OnceCell<Rc<Flyout>>,
+    pub preview: OnceCell<Rc<Preview>>,
+    pub toasts: OnceCell<Rc<Toasts>>,
+    installed: RefCell<Vec<InstalledApp>>,
+    order: RefCell<Order>,
+    windows: RefCell<Vec<AppWindow>>,
+    identities: RefCell<HashMap<isize, String>>,
+    icons: RefCell<HashMap<String, Option<Rc<Image>>>>,
+    recent: RefCell<HashMap<String, Vec<String>>>,
+    tray: RefCell<TrayModel>,
+    tray_pictures: RefCell<Vec<TrayPicture>>,
+    tray_order: RefCell<TrayOrder>,
+    placements: RefCell<Placements<AppWindow, Placement>>,
+    bars: RefCell<Vec<BarWindow>>,
+    control: Window,
+    pin_store: Store,
+    tray_store: Store,
+    dnd_store: Store,
+    jobs: Sender<Job>,
+    audio_commands: Sender<audio::Command>,
+    wifi_commands: Sender<wlan::Command>,
+    updates: Receiver<Update>,
     window_event: Cell<u32>,
+    pins_message: u32,
     refresh_pending: Cell<bool>,
+    /// Whether the optional source of window events works here.
+    hook_seen: Cell<bool>,
     ready: Cell<bool>,
     log: Log,
 }
+
+/// The hidden window. It has to exist before the state that its messages need.
+#[derive(Default)]
+struct Control(OnceCell<Rc<App>>);
 
 pub fn main() {
     let log = Log::open(session::log_dir().as_deref(), "taskbar");
@@ -60,56 +124,105 @@ pub fn main() {
 
 fn run(log: Log) -> Result<()> {
     monitor::enable_per_monitor_dpi();
+    let _com = Com::for_windows()?;
     let mode = Mode::from_args(std::env::args()).unwrap_or(Mode::Alongside);
-    let app = Rc::new(App {
-        mode,
-        factory: Factory::new()?,
-        theme: Cell::new(Theme::current()),
-        buttons: RefCell::default(),
-        active: Cell::new(None),
-        tray: RefCell::default(),
-        clock: RefCell::default(),
-        bars: RefCell::default(),
-        control: OnceCell::new(),
-        window_event: Cell::new(0),
-        refresh_pending: Cell::new(false),
-        ready: Cell::new(false),
-        log,
-    });
-
     // Only claim the tray when Explorer is not there to own it.
     let class = match mode {
         Mode::Shell => TRAY_CLASS,
         Mode::Alongside => "Crate.Taskbar",
     };
-    let control = window::create(
-        class,
-        Kind::Hidden,
-        Rect::default(),
-        Rc::new(Control(app.clone())),
-    )?;
-    let _ = app.control.set(*control);
+    let handler = Rc::new(Control::default());
+    let control = window::create(class, Kind::Hidden, Rect::default(), false, handler.clone())?;
+
+    let monitors = monitor::all();
+    let sharpest = monitors.iter().map(|m| m.dpi).max().unwrap_or(96);
+    let (mail, updates) = mailbox(control.poster(), POST_MAIL);
+    let store = |name| Store::new(session::data_dir(), name);
+    let (pin_store, tray_store) = (store(TASKBAR_PINS), store("tray"));
+    let dnd_store = store("do-not-disturb");
+    let (audio_mail, wifi_mail, toast_mail) = (mail.clone(), mail.clone(), mail.clone());
+
+    let app = Rc::new(App {
+        mode,
+        factory: Factory::new()?,
+        theme: Cell::new(Theme::current()),
+        groups: RefCell::default(),
+        active: Cell::new(None),
+        flashing: RefCell::default(),
+        clock: RefCell::default(),
+        audio: RefCell::default(),
+        wifi: RefCell::default(),
+        notifications: RefCell::new(Notifications::new(
+            dnd_store.load().first().is_some_and(|l| l == "on"),
+        )),
+        flyout: OnceCell::new(),
+        preview: OnceCell::new(),
+        toasts: OnceCell::new(),
+        installed: RefCell::default(),
+        order: RefCell::new(Order::new(pin_store.load())),
+        windows: RefCell::default(),
+        identities: RefCell::default(),
+        icons: RefCell::default(),
+        recent: RefCell::default(),
+        tray: RefCell::default(),
+        tray_pictures: RefCell::default(),
+        tray_order: RefCell::new(TrayOrder::from_lines(&tray_store.load())),
+        placements: RefCell::new(Placements::new(monitor::arrangement(&monitors))),
+        bars: RefCell::default(),
+        control: *control,
+        pin_store,
+        tray_store,
+        dnd_store,
+        jobs: worker::start(mail, scale(24, sharpest)),
+        audio_commands: audio::start(move |s| audio_mail.send(Update::Audio(s))),
+        wifi_commands: wlan::start(move |s| wifi_mail.send(Update::Wifi(s))),
+        updates,
+        window_event: Cell::new(0),
+        pins_message: window::registered_message(PINS_MESSAGE),
+        refresh_pending: Cell::new(false),
+        hook_seen: Cell::new(false),
+        ready: Cell::new(false),
+        log,
+    });
+    let _ = handler.0.set(app.clone());
 
     match shell::watch_windows(&control) {
         Ok(id) => app.window_event.set(id),
-        Err(e) => app.log.write(&format!("no window events: {e}")),
+        Err(e) => app.log(&format!("no window events: {e}")),
     }
+    shell::watch_moves(control.poster(), POST_MOVED);
+    app.job(Job::LoadApps);
     app.tick_clock();
     app.refresh_windows();
     app.rebuild_bars();
 
+    let _ = app.flyout.set(Flyout::new(&app)?);
+    let _ = app.preview.set(Preview::new(&app)?);
+    let _ = app.toasts.set(Toasts::new(&app)?);
+
     if mode == Mode::Shell {
-        if let Err(e) = shell::hide_minimised_windows() {
-            app.log
-                .write(&format!("minimised windows stay visible: {e}"));
+        if let Err(e) = shell::hide_minimised_windows(&app.control) {
+            app.log(&format!("minimised windows stay visible: {e}"));
         }
         // Documented signal for apps to add their tray icons again.
         window::broadcast(window::registered_message("TaskbarCreated"));
+        // Explorer still shows notifications itself when it is running.
+        toasts::listen(
+            move |t| toast_mail.send(Update::Toast(t)),
+            |message| {
+                Log::open(session::log_dir().as_deref(), "notifications").write(message);
+            },
+        );
     }
     window::run()
 }
 
+/// Bars, and room for full-screen windows.
 impl App {
+    pub fn log(&self, message: &str) {
+        self.log.write(message);
+    }
+
     /// Drop every bar and make one for each monitor connected now.
     fn rebuild_bars(self: &Rc<Self>) {
         self.bars.take();
@@ -117,109 +230,482 @@ impl App {
         for m in monitor::all() {
             match self.create_bar(m) {
                 Ok(bar) => bars.push(bar),
-                Err(e) => self.log.write(&format!("no bar on a monitor: {e}")),
+                Err(e) => self.log(&format!("no bar on a monitor: {e}")),
             }
         }
-        self.log.write(&format!("bars={}", bars.len()));
+        self.log(&format!("bars={}", bars.len()));
         self.bars.replace(bars);
     }
 
-    fn create_bar(self: &Rc<Self>, m: Monitor) -> Result<OwnedWindow> {
+    fn create_bar(self: &Rc<Self>, m: Monitor) -> Result<BarWindow> {
         let area = match self.mode {
             Mode::Shell => {
                 let bar = bar_rect(m.area, m.dpi);
-                monitor::set_work_area(Rect {
+                let work = Rect {
                     bottom: bar.top,
                     ..m.area
-                })?;
+                };
+                if let Err(e) = monitor::set_work_area(work) {
+                    self.log(&format!("could not reserve space: {e}"));
+                }
                 bar
             }
             // Sit on top of Explorer's taskbar space, not over it.
             Mode::Alongside => bar_rect(m.work, m.dpi),
         };
-        window::create(
+        let bar = Rc::new(Bar::new(self.clone(), m));
+        let window = window::create(
             "Crate.Bar",
             Kind::Bar,
             area,
-            Rc::new(Bar::new(self.clone(), m)),
-        )
+            self.factory.composited(),
+            bar.clone(),
+        )?;
+        let accept = dragdrop::accept(&window, Rc::new(BarDrop::new(bar, *window)));
+        if let Err(e) = &accept {
+            self.log(&format!("files cannot be dropped on the bar: {e}"));
+        }
+        Ok(BarWindow {
+            _drop: accept.ok(),
+            window,
+            monitor: m,
+            topmost: Cell::new(true),
+        })
     }
 
     pub fn redraw(&self) {
         for bar in self.bars.borrow().iter() {
-            bar.redraw();
+            bar.window.redraw();
         }
     }
 
-    fn start_timer(&self, id: usize, ms: u32, slack: u32) {
-        if let Some(control) = self.control.get() {
-            control.start_timer(id, ms, slack);
-        }
+    /// The bar window under a point on the screen, for drags between windows.
+    pub fn bar_at(&self, x: i32, y: i32) -> Option<(Window, Monitor)> {
+        self.bars
+            .borrow()
+            .iter()
+            .find(|b| b.window.area().contains(x, y))
+            .map(|b| (*b.window, b.monitor))
     }
 
     /// Rebuild soon. Never do it inside a bar's own message handler.
     pub fn schedule_rebuild(&self) {
-        self.start_timer(TIMER_REBUILD, 100, 0);
+        self.control.start_timer(TIMER_REBUILD, 100, 0);
+        self.control.start_timer(TIMER_RESTORE, SETTLE_MS, 0);
     }
 
-    fn schedule_refresh(&self) {
-        if !self.refresh_pending.replace(true) {
-            self.start_timer(TIMER_WINDOWS, BURST_MS, 0);
+    /// Step behind full-screen windows, and come back afterwards.
+    fn make_way(&self) {
+        let front = shell::foreground().filter(|w| self.windows.borrow().contains(w));
+        for bar in self.bars.borrow().iter() {
+            let covered = front.is_some_and(|w| w.covers(bar.monitor.area));
+            if bar.topmost.replace(!covered) == covered {
+                bar.window.set_topmost(!covered);
+            }
         }
-    }
-
-    fn refresh_windows(&self) {
-        self.refresh_pending.set(false);
-        let previous: Vec<AppWindow> = self.buttons.borrow().iter().map(|b| b.window).collect();
-        let current = shell::app_windows();
-        let buttons = merge_order(&previous, &current)
-            .into_iter()
-            .map(|window| Button {
-                window,
-                title: window.title(),
-            })
-            .collect();
-        self.buttons.replace(buttons);
-        let front = shell::foreground();
-        // Keep the last app highlighted while our own menu has the focus.
-        if front.is_none_or(|w| current.contains(&w)) {
-            self.active.set(front);
-        }
-        self.tray.borrow_mut().retain_owners(shell::window_exists);
-        self.redraw();
-    }
-
-    fn tick_clock(&self) {
-        let now = local_now();
-        self.start_timer(
-            TIMER_CLOCK,
-            ms_until_next_minute(now.second, now.millisecond),
-            50,
-        );
-        self.clock.replace((now.time, now.date));
-        self.redraw();
     }
 
     /// Called after each frame. The first one tells the watchdog we are up.
     pub fn frame_drawn(&self) {
         if !self.ready.replace(true) {
-            self.log.write("trace first_frame");
+            self.log("trace first_frame");
             Event::signal_existing(TASKBAR_READY_EVENT);
         }
     }
 
-    pub fn log(&self, message: &str) {
-        self.log.write(message);
+    fn tick_clock(&self) {
+        let now = local_now();
+        let wait = ms_until_next_minute(now.second, now.millisecond);
+        self.control.start_timer(TIMER_CLOCK, wait, 50);
+        self.clock.replace((now.time, now.date));
+        self.redraw();
     }
 }
 
-/// The hidden window. In shell mode it has the class name apps look for when
-/// they add tray icons.
-struct Control(Rc<App>);
+/// Windows, the apps they belong to, and where they are.
+impl App {
+    pub fn job(&self, job: Job) {
+        let _ = self.jobs.send(job);
+    }
+
+    fn schedule_refresh(&self) {
+        if !self.refresh_pending.replace(true) {
+            self.control.start_timer(TIMER_WINDOWS, BURST_MS, 0);
+        }
+    }
+
+    fn refresh_windows(&self) {
+        self.refresh_pending.set(false);
+        let current = shell::app_windows();
+        let previous = self.windows.take();
+        for w in current.iter().filter(|w| !previous.contains(w)) {
+            self.job(Job::Identify(*w));
+        }
+        let merged = merge_order(&previous, &current);
+        if merged != previous {
+            self.remember_placements(&merged);
+        }
+        self.windows.replace(merged);
+
+        let alive: HashSet<isize> = current.iter().map(|w| w.key()).collect();
+        self.identities
+            .borrow_mut()
+            .retain(|k, _| alive.contains(k));
+        self.flashing.borrow_mut().retain(|k| alive.contains(k));
+        let front = shell::foreground();
+        // Keep the last app highlighted while our own menu has the focus.
+        if front.is_none_or(|w| current.contains(&w)) {
+            self.active.set(front);
+            if let Some(w) = front {
+                self.flashing.borrow_mut().remove(&w.key());
+            }
+        }
+        let gone = self.tray.borrow_mut().retain_owners(shell::window_exists);
+        if gone {
+            self.tidy_tray();
+        }
+        self.regroup();
+        self.make_way();
+    }
+
+    /// Work the buttons out again from the windows whose apps are known.
+    fn regroup(&self) {
+        let known: Vec<(AppWindow, String)> = {
+            let identities = self.identities.borrow();
+            let windows = self.windows.borrow();
+            windows
+                .iter()
+                .filter_map(|w| Some((*w, identities.get(&w.key())?.clone())))
+                .collect()
+        };
+        self.groups.replace(self.order.borrow_mut().group(&known));
+        self.redraw();
+    }
+
+    pub fn app(&self, key: &str) -> InstalledApp {
+        self.installed
+            .borrow()
+            .iter()
+            .find(|a| a.id.eq_ignore_ascii_case(key))
+            .cloned()
+            .unwrap_or_else(|| InstalledApp {
+                name: apps::fallback_name(key),
+                id: key.to_string(),
+                program: apps::is_path(key).then(|| key.to_string()),
+            })
+    }
+
+    /// An app's icon, or `None` while it loads.
+    pub fn icon(&self, key: &str, window: Option<AppWindow>) -> Option<Rc<Image>> {
+        if let Some(known) = self.icons.borrow().get(key) {
+            return known.clone();
+        }
+        self.icons.borrow_mut().insert(key.to_string(), None);
+        self.job(Job::Icon(key.to_string(), window));
+        None
+    }
+
+    pub fn recent_files(&self, key: &str) -> Vec<String> {
+        // Ask again for next time. The menu cannot wait for the answer.
+        self.job(Job::Recent(key.to_string()));
+        self.recent.borrow().get(key).cloned().unwrap_or_default()
+    }
+
+    pub fn launch(&self, key: &str, files: Vec<String>) {
+        let app = self.app(key);
+        worker::detached(move || apps::launch(&app, &files));
+    }
+
+    pub fn set_pinned(&self, key: &str, pinned: bool) {
+        self.order.borrow_mut().set_pinned(key, pinned);
+        self.save_pins();
+        self.regroup();
+    }
+
+    pub fn reorder(&self, from: usize, to: usize) {
+        self.order.borrow_mut().reorder(from, to);
+        self.save_pins();
+        self.regroup();
+    }
+
+    fn save_pins(&self) {
+        if let Err(e) = self.pin_store.save(&self.order.borrow().pins()) {
+            self.log(&format!("could not save pins: {e}"));
+        }
+    }
+
+    /// The launcher added a pin.
+    fn reload_pins(&self) {
+        for pin in self.pin_store.load() {
+            self.order.borrow_mut().set_pinned(&pin, true);
+        }
+        self.regroup();
+    }
+
+    fn remember_placements(&self, windows: &[AppWindow]) {
+        let arrangement = monitor::arrangement(&monitor::all());
+        let mut placements = self.placements.borrow_mut();
+        placements.forget(AppWindow::exists);
+        for w in windows {
+            if let Some(place) = w.placement() {
+                placements.record(&arrangement, *w, place);
+            }
+        }
+    }
+
+    fn restore_placements(&self) {
+        let arrangement = monitor::arrangement(&monitor::all());
+        let known = self.placements.borrow_mut().switch(arrangement);
+        if !known.is_empty() {
+            self.log(&format!(
+                "monitors changed; restoring {} windows",
+                known.len()
+            ));
+        }
+        for (window, place) in known {
+            window.restore_placement(&place);
+        }
+    }
+}
+
+/// The tray.
+impl App {
+    /// Apps ask this so that their panels open next to their icon.
+    fn tray_position(&self, bytes: &[u8]) -> Option<isize> {
+        let (key, part) = tray::parse_where(bytes)?;
+        let at = |area| self.tray_icons(area).iter().position(|i| i.icon.key == key);
+        let slot = at(Area::Visible);
+        if slot.is_none() && at(Area::Overflow).is_none() {
+            return None;
+        }
+        let bars = self.bars.borrow();
+        let bar = bars.iter().find(|b| b.monitor.primary)?;
+        let layout = crate::bar::layout_of(self, &bar.window, &bar.monitor);
+        let area = slot
+            .and_then(|i| layout.tray.get(i).copied())
+            .unwrap_or(layout.overflow);
+        let (x, y) = match part {
+            Part::TopLeft => bar.window.to_screen(area.left, area.top),
+            Part::Size => (area.width(), area.height()),
+        };
+        Some(tray::pack_point(x, y))
+    }
+
+    fn tray_message(&self, bytes: &[u8]) -> bool {
+        let Some(message) = tray::parse(bytes) else {
+            return false;
+        };
+        let (key, owner, uid) = (message.key, message.hwnd, message.id);
+        let (icon, balloon, command) = (message.icon, message.balloon.clone(), message.command);
+        if !self.tray.borrow_mut().apply(message) {
+            return false;
+        }
+        if command == Command::Delete {
+            self.tidy_tray();
+        } else {
+            self.keep_picture(key, owner, uid, icon);
+        }
+        if let Some((title, body)) = balloon {
+            let app = shell::tray_owner_program(owner)
+                .map_or_else(|| "Notification".into(), |p| self.app(&p).name);
+            self.notify(&app, &title, &body);
+        }
+        self.tray_changed();
+        true
+    }
+
+    /// The app may destroy its icon as soon as we answer, so copy it now.
+    fn keep_picture(&self, key: IconKey, owner: u32, uid: u32, icon: Option<u32>) {
+        let image = icon.map(|i| icons::from_tray(i).map(Rc::new));
+        let mut pictures = self.tray_pictures.borrow_mut();
+        if let Some(known) = pictures.iter_mut().find(|p| p.key == key) {
+            if let Some(image) = image {
+                known.image = image;
+            }
+            return;
+        }
+        let id = match key {
+            IconKey::Guid(g) => g.iter().map(|b| format!("{b:02x}")).collect(),
+            IconKey::Window { .. } => {
+                let program = shell::tray_owner_program(owner).unwrap_or_default();
+                format!("{program}|{uid}")
+            }
+        };
+        pictures.push(TrayPicture {
+            key,
+            id,
+            image: image.flatten(),
+        });
+    }
+
+    /// Forget pictures of icons that have gone.
+    fn tidy_tray(&self) {
+        let tray = self.tray.borrow();
+        self.tray_pictures
+            .borrow_mut()
+            .retain(|p| tray.contains(&p.key));
+    }
+
+    fn tray_changed(&self) {
+        self.redraw();
+        if let Some(flyout) = self.flyout.get() {
+            flyout.refresh(Content::Overflow);
+        }
+    }
+
+    /// Icons for the bar or for the overflow, in order.
+    pub fn tray_icons(&self, area: Area) -> Vec<TrayIcon> {
+        let pictures = self.tray_pictures.borrow();
+        let tray = self.tray.borrow();
+        let icons: Vec<TrayIcon> = tray
+            .visible()
+            .filter_map(|icon| {
+                let picture = pictures.iter().find(|p| p.key == icon.key)?;
+                Some(TrayIcon {
+                    id: picture.id.clone(),
+                    image: picture.image.clone(),
+                    icon: icon.clone(),
+                })
+            })
+            .collect();
+        let ids: Vec<String> = icons.iter().map(|i| i.id.clone()).collect();
+        let (bar, overflow) = self.tray_order.borrow_mut().split(&ids);
+        let wanted = match area {
+            Area::Visible => bar,
+            Area::Overflow => overflow,
+        };
+        let mut icons: Vec<Option<TrayIcon>> = icons.into_iter().map(Some).collect();
+        wanted.into_iter().filter_map(|i| icons[i].take()).collect()
+    }
+
+    /// Put a dragged icon somewhere else and remember it.
+    pub fn place_tray_icon(&self, id: &str, area: Area, before: Option<&str>) {
+        self.tray_order.borrow_mut().place(id, area, before);
+        if let Err(e) = self.tray_store.save(&self.tray_order.borrow().to_lines()) {
+            self.log(&format!("could not save the tray layout: {e}"));
+        }
+        self.tray_changed();
+    }
+
+    pub fn click_tray(&self, icon: &tray::TrayIcon, click: Click) {
+        let (x, y) = window::cursor();
+        let messages = tray::click_messages(icon, click, x, y);
+        shell::send_tray_click(icon.hwnd, icon.callback, &messages);
+    }
+}
+
+/// Notifications, volume, Wi-Fi and everything else that arrives by message.
+impl App {
+    pub fn audio(&self, command: audio::Command) {
+        let _ = self.audio_commands.send(command);
+    }
+
+    pub fn wifi(&self, command: wlan::Command) {
+        let _ = self.wifi_commands.send(command);
+    }
+
+    pub fn notify(&self, app: &str, title: &str, body: &str) {
+        let time = local_now().time;
+        let shown = self
+            .notifications
+            .borrow_mut()
+            .push(app, title, body, &time);
+        if let (Some(item), Some(toasts)) = (shown, self.toasts.get()) {
+            toasts.show(item);
+        }
+        self.notifications_changed();
+    }
+
+    pub fn notifications_changed(&self) {
+        self.redraw();
+        if let Some(flyout) = self.flyout.get() {
+            flyout.refresh(Content::Notifications);
+        }
+    }
+
+    pub fn toggle_do_not_disturb(&self) {
+        let on = {
+            let mut n = self.notifications.borrow_mut();
+            n.do_not_disturb = !n.do_not_disturb;
+            n.do_not_disturb
+        };
+        let state = if on { "on" } else { "off" };
+        let _ = self.dnd_store.save(&[state.to_string()]);
+        self.notifications_changed();
+    }
+
+    fn receive(&self) {
+        let mut regroup = false;
+        let refresh = |content| {
+            self.redraw();
+            if let Some(flyout) = self.flyout.get() {
+                flyout.refresh(content);
+            }
+        };
+        for update in self.updates.try_iter() {
+            match update {
+                Update::Apps(list) => {
+                    self.log(&format!("apps={}", list.len()));
+                    self.installed.replace(list);
+                    // Windows found before this may now have a better identity.
+                    for w in self.windows.borrow().iter() {
+                        self.job(Job::Identify(*w));
+                    }
+                }
+                Update::Identified(window, key) => {
+                    self.identities.borrow_mut().insert(window.key(), key);
+                    regroup = true;
+                }
+                Update::Icon(key, image) => {
+                    self.icons.borrow_mut().insert(key, image.map(Rc::new));
+                    self.redraw();
+                }
+                Update::Recent(key, files) => {
+                    self.recent.borrow_mut().insert(key, files);
+                }
+                Update::Audio(state) => {
+                    self.audio.replace(state);
+                    refresh(Content::Volume);
+                }
+                Update::Wifi(state) => {
+                    self.wifi.replace(state);
+                    refresh(Content::Wifi);
+                }
+                Update::Toast(t) => self.notify(&t.app, &t.title, &t.body),
+            }
+        }
+        if regroup {
+            self.regroup();
+        }
+    }
+
+    fn window_event(&self, code: usize, detail: isize) {
+        if code != 0 && !self.hook_seen.replace(true) {
+            self.log("shell hook messages arrive");
+        }
+        // Codes from RegisterShellHookWindow. The WinEvent hooks send zero.
+        const APP_COMMAND: usize = 12;
+        const FLASH: usize = 0x8006;
+        match code {
+            // Volume keys arrive here when no app has used them.
+            APP_COMMAND => match (detail >> 16) & 0xfff {
+                8 => self.audio(audio::Command::ToggleMute),
+                9 => self.audio(audio::Command::Change(-2)),
+                10 => self.audio(audio::Command::Change(2)),
+                _ => {}
+            },
+            FLASH => {
+                self.flashing.borrow_mut().insert(detail);
+                self.schedule_refresh();
+            }
+            _ => self.schedule_refresh(),
+        }
+    }
+}
 
 impl Handler for Control {
     fn message(&self, window: &Window, message: Message<'_>) -> Option<isize> {
-        let app = &self.0;
+        let app = self.0.get()?;
         match message {
             Message::Timer(id) => {
                 window.stop_timer(id);
@@ -227,19 +713,26 @@ impl Handler for Control {
                     TIMER_CLOCK => app.tick_clock(),
                     TIMER_WINDOWS => app.refresh_windows(),
                     TIMER_REBUILD => app.rebuild_bars(),
+                    TIMER_RESTORE => app.restore_placements(),
                     _ => {}
                 }
                 Some(0)
             }
+            Message::Posted(POST_MAIL) => {
+                app.receive();
+                Some(0)
+            }
+            Message::Posted(POST_MOVED) => {
+                let windows = app.windows.borrow().clone();
+                app.remember_placements(&windows);
+                app.make_way();
+                Some(0)
+            }
             Message::CopyData { kind, bytes } if kind == tray::COPYDATA_TRAY => {
-                let accepted = match tray::parse(bytes) {
-                    Some(m) => app.tray.borrow_mut().apply(m),
-                    None => false,
-                };
-                if accepted {
-                    app.redraw();
-                }
-                Some(isize::from(accepted))
+                Some(isize::from(app.tray_message(bytes)))
+            }
+            Message::CopyData { kind, bytes } if kind == tray::COPYDATA_WHERE => {
+                Some(app.tray_position(bytes).unwrap_or(0))
             }
             Message::DisplayChange => {
                 app.schedule_rebuild();
@@ -252,8 +745,12 @@ impl Handler for Control {
                 }
                 None
             }
-            Message::Other { id, .. } if id != 0 && id == app.window_event.get() => {
-                app.schedule_refresh();
+            Message::Other { id, .. } if id == app.pins_message => {
+                app.reload_pins();
+                Some(0)
+            }
+            Message::Other { id, wparam, lparam } if id != 0 && id == app.window_event.get() => {
+                app.window_event(wparam, lparam);
                 Some(0)
             }
             _ => None,
