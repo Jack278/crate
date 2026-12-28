@@ -52,7 +52,7 @@ Crate replaces the Windows 11 Explorer shell: the taskbar, tray, Start and searc
 | Tray icons | 🚧 Received, but shown as letters and not clickable |
 | Start and search, volume, Wi-Fi, notifications, desktop, file manager | ➖ Not started |
 
-✅ means built and passing its tests. Those ran under [Wine](https://www.winehq.org/), not Windows 11. The [test plan](docs/TESTING.md) lists what is still unproven.
+✅ means the code is written. It builds and passes its automated tests on Windows, but it has only been used under [Wine](https://www.winehq.org/) with one monitor. The [test plan](docs/TESTING.md) lists what is still unproven, including the full install command.
 
 ## Setup
 
