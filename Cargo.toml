@@ -1,0 +1,35 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/common",
+    "crates/win",
+    "apps/shell-core",
+    "apps/taskbar",
+    "tools/setup",
+    "tools/probe",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+repository = "https://github.com/Jack278/Crate"
+publish = false
+
+[workspace.dependencies]
+crate-common = { path = "crates/common" }
+crate-win = { path = "crates/win" }
+windows = "0.101"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

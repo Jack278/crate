@@ -1,0 +1,63 @@
+# Rust
+# Cargo.lock is committed on purpose: Crate ships executables.
+/target/
+**/*.rs.bk
+*.pdb
+*.ilk
+*.profraw
+*.profdata
+/mutants.out*/
+
+# Benchmarks, timing traces and crash dumps
+/bench-results/
+/traces/
+*.etl
+*.etl.*
+*.dmp
+*.log
+
+# Virtual machines used by the test harness
+*.vhd
+*.vhdx
+*.avhdx
+*.vmcx
+*.vmrs
+*.iso
+/vm/
+
+# Packages and installers
+/dist/
+*.msix
+*.msixbundle
+*.appx
+*.appxbundle
+*.msi
+
+# Signing material and local settings: never commit these
+*.pfx
+*.p12
+*.pvk
+*.snk
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+
+# Editors
+/.vs/
+/.idea/
+/.vscode/*
+!/.vscode/extensions.json
+!/.vscode/launch.json
+!/.vscode/tasks.json
+*.code-workspace
+*.swp
+*~
+
+# Operating system
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+$RECYCLE.BIN/
+.DS_Store

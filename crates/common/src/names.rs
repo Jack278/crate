@@ -1,0 +1,70 @@
+//! Names shared between processes. Keep them in one place so they cannot drift.
+
+pub const SHELL_CORE_EXE: &str = "crate-shell-core.exe";
+pub const TASKBAR_EXE: &str = "crate-taskbar.exe";
+pub const SETUP_EXE: &str = "crate-setup.exe";
+pub const PROBE_EXE: &str = "crate-probe.exe";
+
+/// Every executable that makes up an installation.
+pub const ALL_EXES: [&str; 4] = [SHELL_CORE_EXE, TASKBAR_EXE, SETUP_EXE, PROBE_EXE];
+
+/// Set by the taskbar once its first frame is on screen.
+pub const TASKBAR_READY_EVENT: &str = r"Local\Crate.Taskbar.Ready";
+/// Signalled to end Crate. In shell mode this hands the session to Explorer.
+pub const STOP_EVENT: &str = r"Local\Crate.Stop";
+/// Only one shell-core may run per session.
+pub const CORE_SINGLETON: &str = r"Local\Crate.ShellCore";
+
+/// The per-user key that Winlogon reads to decide which shell to start.
+pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+pub const WINLOGON_SHELL_VALUE: &str = "Shell";
+
+/// Crate's own per-user settings.
+pub const CRATE_KEY: &str = r"Software\Crate";
+pub const PREVIOUS_SHELL_VALUE: &str = "PreviousShell";
+pub const FAILED_STARTS_VALUE: &str = "FailedStarts";
+/// Volatile key: Windows drops it at sign-out, so it marks "this session".
+pub const SESSION_KEY: &str = r"Software\Crate\Session";
+
+/// Class name that applications look up when they add a tray icon.
+pub const TRAY_CLASS: &str = "Shell_TrayWnd";
+
+/// How the shell is running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Crate is the shell for this session.
+    Shell,
+    /// Explorer is still the shell; Crate runs next to it for development.
+    Alongside,
+}
+
+impl Mode {
+    pub fn as_arg(self) -> &'static str {
+        match self {
+            Mode::Shell => "--shell",
+            Mode::Alongside => "--alongside",
+        }
+    }
+
+    pub fn from_args<I: IntoIterator<Item = String>>(args: I) -> Option<Mode> {
+        args.into_iter().find_map(|a| match a.as_str() {
+            "--shell" => Some(Mode::Shell),
+            "--alongside" => Some(Mode::Alongside),
+            _ => None,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_round_trips_through_arguments() {
+        for mode in [Mode::Shell, Mode::Alongside] {
+            let args = vec!["exe".to_string(), mode.as_arg().to_string()];
+            assert_eq!(Mode::from_args(args), Some(mode));
+        }
+        assert_eq!(Mode::from_args(vec!["exe".to_string()]), None);
+    }
+}

@@ -1,0 +1,163 @@
+//! Installs and removes Crate for the current user.
+//!
+//! It copies the executables and sets one per-user registry value. It never
+//! touches explorer.exe, other users or machine-wide settings.
+
+#![forbid(unsafe_code)]
+
+#[cfg(not(windows))]
+fn main() {
+    eprintln!("Crate only runs on Windows.");
+}
+
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    imp::main()
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::path::{Path, PathBuf};
+    use std::process::ExitCode;
+
+    use crate_common::names::*;
+    use crate_common::vm::looks_virtual;
+    use crate_win::registry::{self, Hive};
+    use crate_win::{process, session};
+
+    const USAGE: &str = "\
+crate-setup: use Crate as your Windows shell
+
+  crate-setup status       Show which shell is active. Changes nothing.
+  crate-setup install      Use Crate from your next sign-in.
+  crate-setup uninstall    Go back to Explorer from your next sign-in.
+
+Crate is an early prototype, so install refuses to run on a real computer.
+Add --allow-physical to override that.
+
+If you are ever stuck without a taskbar:
+  Ctrl+Alt+Shift+E         Hand the session back to Explorer.
+  Ctrl+Shift+Esc           Open Task Manager, then Run new task and enter:
+                           %LOCALAPPDATA%\\Programs\\Crate\\crate-setup.exe uninstall";
+
+    type Outcome = Result<(), String>;
+
+    pub fn main() -> ExitCode {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let result = match args.first().map(String::as_str) {
+            Some("status") => status(),
+            Some("install") => install(args.iter().any(|a| a == "--allow-physical")),
+            Some("uninstall") => uninstall(),
+            _ => {
+                println!("{USAGE}");
+                return ExitCode::SUCCESS;
+            }
+        };
+        match result {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("error: {e}");
+                ExitCode::FAILURE
+            }
+        }
+    }
+
+    fn install_dir() -> Result<PathBuf, String> {
+        std::env::var_os("LOCALAPPDATA")
+            .map(|d| PathBuf::from(d).join(r"Programs\Crate"))
+            .ok_or_else(|| "LOCALAPPDATA is not set".into())
+    }
+
+    fn is_vm() -> bool {
+        let read = |name| {
+            registry::read_string(
+                Hive::LocalMachine,
+                r"HARDWARE\DESCRIPTION\System\BIOS",
+                name,
+            )
+            .unwrap_or_default()
+        };
+        looks_virtual(&read("SystemManufacturer"), &read("SystemProductName"))
+    }
+
+    fn status() -> Outcome {
+        let shell = session::user_shell();
+        println!(
+            "Shell at next sign-in: {}",
+            shell.as_deref().unwrap_or("Explorer (default)")
+        );
+        println!(
+            "Virtual machine:       {}",
+            if is_vm() { "yes" } else { "no" }
+        );
+        println!("Failed starts:         {}", session::failed_starts());
+        println!("Installed in:          {}", install_dir()?.display());
+        Ok(())
+    }
+
+    fn install(allow_physical: bool) -> Outcome {
+        if process::is_elevated().map_err(|e| e.to_string())? {
+            return Err("run this from a normal prompt, not as administrator".into());
+        }
+        if !allow_physical && !is_vm() {
+            return Err(
+                "this looks like a real computer. Crate is a prototype, so try it in a \
+                        virtual machine first, or add --allow-physical"
+                    .into(),
+            );
+        }
+        let source = std::env::current_exe().map_err(|e| e.to_string())?;
+        let source = source.parent().ok_or("cannot find my own folder")?;
+        let target = install_dir()?;
+        copy_all(source, &target)?;
+        // Last, so a failed copy can never leave a shell setting that points
+        // at a missing file.
+        session::set_crate_shell(&target.join(SHELL_CORE_EXE)).map_err(|e| e.to_string())?;
+        println!("Crate will start at your next sign-in.");
+        println!("To get Explorer back at any time, press Ctrl+Alt+Shift+E.");
+        Ok(())
+    }
+
+    fn copy_all(source: &Path, target: &Path) -> Outcome {
+        if source == target {
+            return Ok(());
+        }
+        for exe in ALL_EXES {
+            if !source.join(exe).is_file() {
+                return Err(format!("{exe} is missing from {}", source.display()));
+            }
+        }
+        std::fs::create_dir_all(target).map_err(|e| e.to_string())?;
+        for exe in ALL_EXES {
+            std::fs::copy(source.join(exe), target.join(exe))
+                .map_err(|e| format!("could not copy {exe}: {e}. Is Crate running?"))?;
+        }
+        Ok(())
+    }
+
+    fn uninstall() -> Outcome {
+        // First, and on its own: getting Explorer back matters most.
+        session::restore_shell().map_err(|e| e.to_string())?;
+        println!(
+            "Shell at next sign-in: {}",
+            session::user_shell()
+                .as_deref()
+                .unwrap_or("Explorer (default)")
+        );
+        let target = install_dir()?;
+        let kept: Vec<_> = ALL_EXES
+            .into_iter()
+            .map(|exe| target.join(exe))
+            .filter(|path| path.exists() && std::fs::remove_file(path).is_err())
+            .collect();
+        if kept.is_empty() {
+            let _ = std::fs::remove_dir(&target);
+        } else {
+            println!(
+                "Still in use, delete after signing out: {}",
+                target.display()
+            );
+        }
+        Ok(())
+    }
+}
