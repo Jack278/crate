@@ -25,6 +25,10 @@ use crate::{Error, Result};
 pub struct AppWindow(isize);
 
 impl AppWindow {
+    pub(crate) fn of(window: &Window) -> Self {
+        Self(window.0 .0 as isize)
+    }
+
     pub(crate) fn hwnd(self) -> HWND {
         HWND(self.0 as *mut _)
     }
@@ -445,6 +449,13 @@ pub fn taskbar_owner() -> Option<u32> {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         (pid != 0).then_some(pid)
     }
+}
+
+/// Whether some process has registered the window behind all others, as the
+/// program that hosts Store apps and Explorer both do.
+pub fn has_shell_window() -> bool {
+    // SAFETY: takes no arguments.
+    !unsafe { GetShellWindow() }.is_invalid()
 }
 
 /// Open a file, folder, shortcut or URI the way a double click would.

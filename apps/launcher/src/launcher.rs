@@ -480,7 +480,7 @@ impl Launcher {
             Command::UpdateAndRestart => power::update_and_restart(),
             Command::UpdateAndShutDown => power::update_and_shut_down(),
             Command::CrateSettings => {
-                workers::detached(|| process::open_settings("appearance"));
+                workers::detached(|| process::open_settings("home"));
                 Ok(())
             }
             Command::TaskManager => {

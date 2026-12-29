@@ -1,6 +1,7 @@
 //! The watchdog loop.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -85,10 +86,31 @@ pub fn main() {
     }
 }
 
+/// How long to wait for the host of Store apps to come and go. It is part of
+/// Windows, but signing in must not depend on it.
+const HOST_DEADLINE: Duration = Duration::from_secs(5);
+
+/// Wait until there is a shell window, or none. False if it took too long.
+fn wait_for_shell_window(there: bool) -> bool {
+    let start = Instant::now();
+    while shell::has_shell_window() != there {
+        if start.elapsed() > HOST_DEADLINE {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    true
+}
+
 /// Put Explorer back, both for future sign-ins and right now.
 fn recover(log: &Log) {
     if let Err(e) = session::restore_shell() {
         log.write(&format!("could not restore the shell setting: {e}"));
+    }
+    // Explorer only opens a folder while something else has the shell window.
+    // The job has ended the host of Store apps, but that takes a moment.
+    if !wait_for_shell_window(false) {
+        log.write("something still has the shell window");
     }
     match session::start_explorer() {
         Ok(pid) => log.write(&format!("Explorer started pid={pid}")),
@@ -99,6 +121,8 @@ fn recover(log: &Log) {
 /// One supervised process.
 struct Part {
     exe: &'static str,
+    /// Where it is, if it is not one of ours.
+    path: Option<PathBuf>,
     /// Without a taskbar there is no way to get around, so losing it for good
     /// means going back to Explorer. The other parts are only given up on.
     essential: bool,
@@ -111,6 +135,7 @@ impl Part {
     fn new(exe: &'static str, essential: bool) -> Self {
         Self {
             exe,
+            path: None,
             essential,
             policy: RestartPolicy::default(),
             child: None,
@@ -118,11 +143,22 @@ impl Part {
         }
     }
 
+    /// Windows' own host of Store apps. Without it they get no window.
+    fn store_apps(path: PathBuf) -> Self {
+        Self {
+            path: Some(path),
+            ..Self::new("ShellAppRuntime.exe", false)
+        }
+    }
+
     fn start(&mut self, job: &Job, mode: Mode, log: &Log) -> bool {
         self.start_at = None;
-        let started = process::sibling(self.exe)
-            .map_err(|e| e.to_string())
-            .and_then(|exe| job.spawn(&exe, &[mode.as_arg()]).map_err(|e| e.to_string()));
+        let started = match &self.path {
+            Some(path) => job.spawn(path, &[]).map_err(|e| e.to_string()),
+            None => process::sibling(self.exe)
+                .map_err(|e| e.to_string())
+                .and_then(|exe| job.spawn(&exe, &[mode.as_arg()]).map_err(|e| e.to_string())),
+        };
         match started {
             Ok(child) => {
                 log.write(&format!("{} started pid={}", self.exe, child.pid));
@@ -184,6 +220,13 @@ fn supervise(log: &Log, mode: Mode) -> Result<Outcome> {
     if mode == Mode::Shell {
         // Next to Explorer there is a desktop already.
         parts.push(Part::new(DESKTOP_EXE, false));
+        // First of all: Windows sets Store apps up for the shell it finds, and
+        // they stay blank if their host only comes later.
+        match process::store_app_host() {
+            Some(host) if !shell::has_shell_window() => parts.insert(0, Part::store_apps(host)),
+            Some(_) => log.write("something has the shell window already"),
+            None => log.write("this Windows has no host for Store apps"),
+        }
     }
     let mut ready_by: Option<Instant> = None;
     let mut healthy_at: Option<Instant> = None;
@@ -203,7 +246,9 @@ fn supervise(log: &Log, mode: Mode) -> Result<Outcome> {
             if !part.start(&job, mode, log) {
                 crashed.push(i);
             } else if part.essential {
-                ready_by = Some(now + READY_DEADLINE);
+                ready_by = Some(Instant::now() + READY_DEADLINE);
+            } else if part.path.is_some() && !wait_for_shell_window(true) {
+                log.write("the host of Store apps made no shell window");
             }
         }
         if ready_by.is_some_and(|t| t <= now) {

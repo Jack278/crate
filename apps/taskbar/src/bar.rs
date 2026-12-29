@@ -456,7 +456,7 @@ impl Bar {
             // Opening things can block on disk and COM, so never do it here.
             Some(Choice::Open(target)) => detached(move || shell::open(&target)),
             Some(Choice::Files) => detached(|| process::open_files(&[])),
-            Some(Choice::Settings) => detached(|| process::open_settings("appearance")),
+            Some(Choice::Settings) => detached(|| process::open_settings("home")),
             Some(Choice::Leave) => {
                 // Without a watchdog there is nobody to tell, so just leave.
                 if !Event::signal_existing(STOP_EVENT) {
@@ -556,7 +556,7 @@ impl Bar {
                         "ms-settings:dateandtime",
                     ),
                     Entry::Line,
-                    settings("Crate settings", "appearance"),
+                    settings("Crate settings", "home"),
                 ]
             }
             Some(Hit::Wifi) => vec![open("Network settings", glyph::WIFI, "ms-settings:network")],

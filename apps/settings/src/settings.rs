@@ -56,7 +56,7 @@ fn run(log: Log) -> Result<()> {
     let panel = Rc::new(Panel {
         factory,
         painter: Painter::default(),
-        page: Cell::new(page.unwrap_or(Page::Appearance)),
+        page: Cell::new(page.unwrap_or(Page::Home)),
         settings: Cell::new(settings),
         theme: Cell::new(Theme::of(&settings)),
         dpi: Cell::new(96),
@@ -128,8 +128,10 @@ impl Panel {
             }
             Action::Open(page) => {
                 std::thread::spawn(move || {
-                    if let Ok(_com) = Com::for_shell() {
-                        let _ = shell::open(page);
+                    let Ok(_com) = Com::for_shell() else { return };
+                    if let Err(e) = shell::open(page) {
+                        Log::open(session::log_dir().as_deref(), "settings")
+                            .write(&format!("could not open {page}: {e}"));
                     }
                 });
             }

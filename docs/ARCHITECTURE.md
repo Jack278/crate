@@ -125,12 +125,12 @@ The taskbar is essential. If the launcher or desktop keeps crashing, Crate gives
 | `StartupApproved` values | Format is inferred | Unknown or missing values count as enabled |
 | Notification file in `%LOCALAPPDATA%` | Could move | Only its size and date are read, as a hint. Notifications are also read every 30 seconds |
 | Dark menus of other programs (`uxtheme.dll` ordinals 135 and 136) | Could change in any update | Skipped if missing. Those menus are then light. Crate draws its own |
+| `ShellAppRuntime.exe`, which gives Store apps their windows | Part of Windows, not documented, missing in older versions. Activation fails with `0x80040900` without it. **Not yet tried with Crate as the shell** | Started before everything else in shell mode, in the job that ends with Crate. Sign-in waits 5 seconds for it at most. Explorer is only started again once its window is gone. Without it, Settings links open Control Panel |
 | `RegisterShellHookWindow` | Marked "not intended for general use" | Only an extra. `SetWinEventHook` does the real work |
 | Winlogon restarting a crashed shell | Behaviour not confirmed | Startup apps are limited to once per session |
 
 ## Things Windows does not allow
 
-- **Store-only apps, including Settings and Calculator, do not start while Explorer is not the shell.** Windows returns `0x80040900`. Starting them through a second Explorer did not work either. Crate opens the matching Control Panel page instead of Settings. Store packages with a command-line name, such as Terminal and Notepad, do start.
 - Windows sends notification events only to apps with package identity. Without it Crate checks a file every 2 seconds.
 - Tasks that apps add to their own jump lists cannot be read. Recent files can.
 

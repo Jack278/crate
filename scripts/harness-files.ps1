@@ -40,6 +40,10 @@ Check "Delete removes a file" (-not (Test-Path "$test\b.txt"))
 Keys 0x11, 0x5A; Start-Sleep 2
 Check "Ctrl+Z brings it back from the Recycle Bin" (Test-Path "$test\b.txt")
 
+Click-Row 3 -Right; Start-Sleep -Milliseconds 500; Choose "Delete"; Start-Sleep 1
+Check "clicking Delete in the menu removes a file" (-not (Test-Path "$test\b.txt"))
+Keys 0x11, 0x5A; Start-Sleep 2
+
 Section "file manager: copying and dragging"
 Click-Row 2; Keys 0x11, 0x43; Keys 0x11, 0x56; Start-Sleep 2
 $copies = @(Get-ChildItem $test -File -Filter "a*").Count

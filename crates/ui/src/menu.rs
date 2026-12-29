@@ -10,11 +10,16 @@ use std::rc::Rc;
 
 use crate_common::layout::{scale, Rect};
 use crate_win::draw::{glyph, Align, Canvas, Colour, Factory, Font, Image, Painter};
+use crate_win::driver;
 use crate_win::monitor::{self, Monitor};
 use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Key, Kind, Message, Modal, OwnedWindow, Window};
 
 pub const MENU_CLASS: &str = "Crate.Menu";
+/// Asks an open menu where an item is, counted as in the window's title. The
+/// answer is the middle of it: y in the upper 16 bits, x in the lower. This is
+/// for testing tools.
+pub const WHERE_MESSAGE: &str = "Crate.Menu.Where";
 
 const ROW: i32 = 32;
 const LINE: i32 = 9;
@@ -253,6 +258,7 @@ impl Level {
 }
 
 struct Session {
+    owner: Window,
     factory: Factory,
     theme: Theme,
     monitor: Monitor,
@@ -279,7 +285,11 @@ fn run(
     let monitors = monitor::all();
     let on = |m: &&Monitor| m.area.contains(point.0, point.1);
     let monitor = *monitors.iter().find(on).or(monitors.first())?;
+    // First of all, because becoming active brings a window to the front, and a
+    // taskbar would then cover a menu that is open already.
+    owner.focus();
     let session = Rc::new(Session {
+        owner: *owner,
         factory: factory.clone(),
         theme,
         monitor,
@@ -436,6 +446,7 @@ impl Session {
             session: self.clone(),
             depth,
             painter: Painter::default(),
+            where_message: window::registered_message(WHERE_MESSAGE),
         });
         let composited = self.factory.composited();
         let window = window::create(MENU_CLASS, Kind::Toast, area, composited, handler);
@@ -444,6 +455,9 @@ impl Session {
             return None;
         };
         window.set_title(&title);
+        // Windows keeps a window in front of its owner, whatever happens to
+        // the order of the two.
+        window.set_owner(&self.owner);
         window.show_at(area);
         if let Some(level) = self.levels.borrow_mut().get_mut(depth) {
             level.window = Some(window);
@@ -865,10 +879,24 @@ fn title(entries: &[Entry<usize>]) -> String {
     all.join(" | ")
 }
 
+/// Click an item of an open menu by its name, for tests. False if the menu has
+/// no such item. The menu may belong to another process.
+pub fn click_item(menu: &Window, name: &str) -> bool {
+    let at = driver::title(menu).split(" | ").position(|t| t == name);
+    let message = window::registered_message(WHERE_MESSAGE);
+    let Some(spot) = at.and_then(|at| driver::ask(menu, message, at, 0)) else {
+        return false;
+    };
+    let (x, y) = ((spot & 0xffff) as i32, (spot >> 16) as i32);
+    driver::click(menu, x, y, false);
+    true
+}
+
 struct LevelHandler {
     session: Rc<Session>,
     depth: usize,
     painter: Painter,
+    where_message: u32,
 }
 
 impl Handler for LevelHandler {
@@ -907,6 +935,14 @@ impl Handler for LevelHandler {
                 let most = (level.height - level.shown).max(0);
                 level.scroll = (level.scroll - by).clamp(0, most);
                 level.redraw();
+            }
+            Message::Other { id, wparam, .. } if id == self.where_message => {
+                let levels = s.levels.borrow();
+                let level = levels.get(self.depth)?;
+                let area = level.spots.get(wparam)?.area;
+                let x = (area.left + area.right) / 2;
+                let y = (area.top + area.bottom) / 2 - level.scroll;
+                return Some(((y as isize) << 16) | x as isize);
             }
             _ => return None,
         }

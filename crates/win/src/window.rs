@@ -419,6 +419,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
             }
             Message::MouseMove { x, y }
         }
+        // Without this a click would still activate the window whenever this
+        // program has the focus already, in spite of WS_EX_NOACTIVATE. A menu
+        // would then take the focus from the window it belongs to.
+        WM_MOUSEACTIVATE if matches!(state.kind, Kind::Bar | Kind::Toast) => {
+            return LRESULT(MA_NOACTIVATE as isize);
+        }
         WM_MOUSELEAVE => {
             state.tracking_mouse.set(false);
             Message::MouseLeave
@@ -873,6 +879,23 @@ impl Window {
         unsafe { IsWindowVisible(self.0) }.as_bool()
     }
 
+    /// Show a window where it was created, without taking the focus.
+    pub fn show_at_its_place(&self) {
+        // SAFETY: takes plain values.
+        let _ = unsafe { ShowWindow(self.0, SW_SHOWNOACTIVATE) };
+    }
+
+    /// Become the active window without touching the keyboard focus inside.
+    pub(crate) fn come_forward(&self) {
+        // SAFETY: takes plain values.
+        unsafe {
+            if !SetForegroundWindow(self.0).as_bool() {
+                crate::keyboard::send_unused_key();
+                let _ = SetForegroundWindow(self.0);
+            }
+        }
+    }
+
     /// Move and show without taking the focus.
     pub fn show_at(&self, area: Rect) {
         // SAFETY: takes plain values.
@@ -1004,19 +1027,47 @@ pub enum Modal {
     Left,
 }
 
+/// What the user is doing while a menu is open.
+#[derive(Debug, Clone, Copy)]
+struct Attention {
+    /// The menu, or the window it belongs to, is the active one.
+    active: bool,
+    /// A mouse button is down.
+    pressed: bool,
+    /// It has been down since before the menu opened.
+    opening: bool,
+    over_menu: bool,
+}
+
+impl Default for Attention {
+    fn default() -> Self {
+        Self {
+            active: true,
+            pressed: false,
+            opening: false,
+            over_menu: true,
+        }
+    }
+}
+
+impl Attention {
+    fn is_elsewhere(self) -> bool {
+        !self.active || (self.pressed && !self.opening && !self.over_menu)
+    }
+}
+
 const MODAL_TICK_MS: u32 = 33;
 
 /// Run a small message loop for a menu, like the one Windows has for its own.
 ///
-/// `owner` keeps the keyboard focus, so the menu's windows never need it. All
-/// keys go to `each`, which returns false to end the loop. `ours` says which
+/// `owner` must have the keyboard focus and keeps it, so the menu's windows
+/// never need it. All keys go to `each`, which returns false to end the loop. `ours` says which
 /// windows belong to the menu.
 pub fn run_modal(
     owner: &Window,
     ours: impl Fn(&Window) -> bool,
     mut each: impl FnMut(Modal) -> bool,
 ) {
-    owner.focus();
     // SAFETY: a timer without a window or callback only posts to this thread.
     let timer = unsafe { SetTimer(None, 0, MODAL_TICK_MS, None) };
     let pressed = || {
@@ -1047,10 +1098,21 @@ pub fn run_modal(
                 let (x, y) = cursor();
                 // SAFETY: takes a plain value.
                 let over = Window(unsafe { WindowFromPoint(POINT { x, y }) });
+                // SAFETY: takes no arguments.
+                let front = Window(unsafe { GetForegroundWindow() });
                 // Some windows, such as a taskbar, are clicked without ever
                 // becoming active, and another process does not tell us.
-                let left = !owner.is_foreground() || (released && down && !ours(&over));
-                each(if left { Modal::Left } else { Modal::Tick })
+                let now = Attention {
+                    active: front == *owner || ours(&front),
+                    pressed: down,
+                    opening: !released,
+                    over_menu: ours(&over),
+                };
+                each(if now.is_elsewhere() {
+                    Modal::Left
+                } else {
+                    Modal::Tick
+                })
             }
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_NCLBUTTONDOWN
             | WM_NCRBUTTONDOWN
@@ -1222,4 +1284,62 @@ fn dispatch(m: &MSG) {
 pub fn quit() {
     // SAFETY: takes a plain value.
     unsafe { PostQuitMessage(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Quiet;
+
+    impl Handler for Quiet {
+        fn message(&self, _: &Window, _: Message<'_>) -> Option<isize> {
+            None
+        }
+    }
+
+    #[test]
+    fn a_click_only_activates_windows_that_take_the_focus() {
+        for (kind, activates) in [
+            (Kind::Toast, false),
+            (Kind::Bar, false),
+            (Kind::Panel, true),
+            (Kind::Frame, true),
+            (Kind::App, true),
+        ] {
+            let area = Rect::default();
+            let window = create("Crate.ClickTest", kind, area, false, Rc::new(Quiet)).unwrap();
+            let clicked = crate::driver::click_activates(&window);
+            assert_eq!(clicked, activates, "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_menu_only_closes_when_the_user_really_left() {
+        let open = Attention::default();
+        assert!(!open.is_elsewhere());
+        // Another program came to the front.
+        let away = Attention {
+            active: false,
+            ..open
+        };
+        assert!(away.is_elsewhere());
+        // Pressing a button on the menu is not leaving. Pressing it anywhere
+        // else is, once the click that opened the menu is over.
+        let pressed = Attention {
+            pressed: true,
+            ..open
+        };
+        assert!(!pressed.is_elsewhere());
+        let beside = Attention {
+            over_menu: false,
+            ..pressed
+        };
+        assert!(beside.is_elsewhere());
+        assert!(!Attention {
+            opening: true,
+            ..beside
+        }
+        .is_elsewhere());
+    }
 }

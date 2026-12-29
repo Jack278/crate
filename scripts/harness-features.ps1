@@ -29,11 +29,22 @@ public static class Menus {
     }
     return all.ToString();
   }
+  [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref System.Drawing.Point p);
+  // Where an item of Crate's open menu is on the screen, or nothing.
+  public static int[] Where(string item) {
+    IntPtr own = FindWindow("Crate.Menu", null);
+    int at = Array.IndexOf(Open().Split(new[] { " | " }, StringSplitOptions.None), item);
+    if (own == IntPtr.Zero || at < 0) return null;
+    long spot = SendMessage(own, RegisterWindowMessage("Crate.Menu.Where"), new IntPtr(at), IntPtr.Zero).ToInt64();
+    var p = new System.Drawing.Point((int)(spot & 0xffff), (int)(spot >> 16));
+    ClientToScreen(own, ref p);
+    return new[] { p.X, p.Y };
+  }
   public static void SettingsChanged() {
     PostMessage(new IntPtr(0xffff), RegisterWindowMessage("Crate.SettingsChanged"), IntPtr.Zero, IntPtr.Zero);
   }
 }
-"@
+"@ -ReferencedAssemblies System.Drawing
 
 function Check($name, $good) { "$(if ($good) { 'PASS' } else { 'FAIL' }) $name" | Record }
 # Right-click, take a picture, and report what the menu says.
@@ -42,6 +53,11 @@ function Menu($name, $x, $y, $shot) {
     $script:menu = [Menus]::Open()
     "$name menu: $script:menu" | Record
     if ($shot) { Shot $shot }
+}
+# Click an item of the open menu with the mouse.
+function Choose($item) {
+    $at = [Menus]::Where($item)
+    if ($at) { Click $at[0] $at[1]; Start-Sleep 1 } else { "no $item in the menu" | Record }
 }
 # Where a window is: left, top, width, height.
 function Find-Window($class) {
@@ -83,6 +99,17 @@ Check "End task ends the program" $ended
 [Native]::SetCursorPos($W - 104, $bar) | Out-Null; Start-Sleep 2; Shot "84-tip"
 Drag 72 $bar 172 $bar "85-dragging-a-button"
 Drag 168 $bar 72 $bar
+
+Section "Store apps"
+Menu "Start button" 24 $bar; Choose "Windows settings"; Start-Sleep 8; Shot "90-windows-settings"
+Get-Process ShellAppRuntime, SystemSettings, ApplicationFrameHost, CalculatorApp -ErrorAction SilentlyContinue | ForEach-Object { "running: $($_.Name)" } | Record
+Check "Windows settings opens without Explorer" ([Native]::Windows() -match "(?m)^ApplicationFrameWindow ")
+End-Apps
+Start-Process "shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App" -ErrorAction SilentlyContinue; Start-Sleep 8; Shot "90-calculator"
+Check "Calculator opens without Explorer" ([Native]::Windows() -match "(?m)^ApplicationFrameWindow ")
+Get-Process CalculatorApp -ErrorAction SilentlyContinue | Stop-Process -Force
+End-Apps; Escape
+Start-Process charmap; Start-Sleep 2
 
 Section "tray programs"
 $log = "$Out\tray.txt"

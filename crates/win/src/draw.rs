@@ -180,6 +180,10 @@ pub mod glyph {
     pub const PLAY: &str = "\u{E768}";
     pub const PAUSE: &str = "\u{E769}";
     pub const SCREEN: &str = "\u{E7F4}";
+    pub const BLUETOOTH: &str = "\u{E702}";
+    pub const BRUSH: &str = "\u{E771}";
+    pub const GAMES: &str = "\u{E7FC}";
+    pub const ACCESS: &str = "\u{E776}";
 }
 
 /// The graphics card, shared by every window in the process.

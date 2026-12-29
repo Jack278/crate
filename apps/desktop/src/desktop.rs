@@ -722,7 +722,7 @@ impl Desktop {
             Some(Choice::Paste) => self.paste(),
             Some(Choice::Open(target)) => open(target.into()),
             Some(Choice::Settings) => {
-                if let Err(e) = process::open_settings("appearance") {
+                if let Err(e) = process::open_settings("home") {
                     self.log.write(&format!("no settings: {e}"));
                 }
             }

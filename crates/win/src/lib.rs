@@ -11,6 +11,7 @@ pub mod clipboard;
 pub mod com;
 pub mod dragdrop;
 pub mod draw;
+pub mod driver;
 pub mod explorer;
 pub mod files;
 pub mod folders;

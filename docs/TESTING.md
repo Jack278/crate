@@ -17,6 +17,12 @@ This test changes your shell setting, so run it only in a virtual machine:
 cargo test -p crate-win --test shell_setting -- --ignored
 ```
 
+These click through the menus of the real taskbar, Start and file manager. They take the focus for about a minute, use the clipboard and leave a file called `a.txt` in the Recycle Bin, so leave the computer alone meanwhile. Close Crate first:
+
+```powershell
+cargo test --workspace --test menu --test menus -- --ignored --test-threads=1
+```
+
 ## On Windows 11
 
 `scripts/harness.ps1` ends Explorer, runs Crate as the shell, clicks and types through every part, and saves a report with screenshots. **Only run it on a disposable machine.**
@@ -46,6 +52,18 @@ Windows 11 Home 10.0.26300, an RTX 3090 and two 2560 x 1440 monitors at the same
 | Import: 7 taskbar pins, 18 Start pins, 73 tray icons, alignment | All copied in order, except one Start pin whose app is not installed. Printed or saved to a test folder, not installed |
 | Files: light and dark, check boxes, compact, a narrow window | Drawn correctly |
 | Settings: both file pages, opened from another page | Work |
+
+`scripts/compare.ps1` times Crate against Explorer. All 7 runs, sorted, in ms, with a photograph of the screen at least every 13 ms:
+
+| Compared with Explorer | Explorer | Crate |
+| --- | --- | --- |
+| First window, 30 files | 965 974 984 984 986 989 1001 | 480 487 491 502 504 510 521 |
+| First window, 10,000 files | 1013 1020 1025 1026 1038 1042 1049 | 484 491 491 497 497 504 520 |
+| First window, 40 programs | 958 964 970 983 990 1002 1002 | 474 490 492 497 498 515 558 |
+| Another folder while one is open | 974 993 998 999 999 1000 1004 | 60 60 60 64 65 66 72 |
+| Into a folder with 10,000 files | 230 235 235 236 237 241 247 | 47 47 47 47 47 48 48 |
+| Menu of a file | 733 737 744 744 751 751 761 | 12 12 12 12 12 12 13, as short as one photograph takes |
+| Start | 213 213 213 214 215 216 217 | 20 21 21 21 22 22 23 |
 
 | Speed, optimised build | Measured |
 | --- | --- |
@@ -96,7 +114,7 @@ Windows 11 Enterprise 10.0.26200 on a GitHub-hosted ARM virtual machine, 1024 x 
 | Minimised windows disappear | Works. One dialog that was minimised differently stayed |
 | Desktop wallpaper, icons, rename, drag to move, selection box | Works |
 | Taskbar killed five times | Explorer restored, shell setting removed |
-| Calculator, Settings | **Do not start without Explorer** (`0x80040900`) |
+| Calculator, Settings | **Did not start without Explorer** (`0x80040900`). Crate has started `ShellAppRuntime.exe` since, which has not been tried here yet |
 
 | Speed on this machine, 911,000 files | Measured |
 | --- | --- |

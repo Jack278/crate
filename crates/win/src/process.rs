@@ -165,10 +165,23 @@ pub fn open_files(arguments: &[&str]) -> Result<()> {
     launch(&line).map(drop)
 }
 
+fn windows_folder() -> PathBuf {
+    std::env::var_os("SystemRoot")
+        .unwrap_or_else(|| r"C:\Windows".into())
+        .into()
+}
+
 /// The real Explorer, by full path so nothing on PATH can stand in for it.
 pub fn explorer_path() -> PathBuf {
-    let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-    PathBuf::from(windir).join("explorer.exe")
+    windows_folder().join("explorer.exe")
+}
+
+/// The part of Windows 11 that gives Store apps their windows. Explorer starts
+/// it at sign-in, so without Explorer somebody else has to. Windows 10 and the
+/// first versions of Windows 11 do not have it.
+pub fn store_app_host() -> Option<PathBuf> {
+    let host = windows_folder().join(r"System32\ShellAppRuntime.exe");
+    host.is_file().then_some(host)
 }
 
 /// True when this process runs with administrator rights.

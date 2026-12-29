@@ -229,6 +229,7 @@ Start-Sleep 5
 "Shell value after recovery: [$((Get-ItemProperty $winlogon -ErrorAction SilentlyContinue).Shell)]" | Record
 Get-Process explorer -ErrorAction SilentlyContinue | ForEach-Object { "explorer pid $($_.Id)" } | Record
 Get-Process crate-* -ErrorAction SilentlyContinue | ForEach-Object { "still running: $($_.Name)" } | Record
+Check "Explorer has its taskbar back" ([Native]::Windows() -match "(?m)^Shell_TrayWnd " -and -not (Get-Process ShellAppRuntime, crate-* -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "crate-*" }))
 Shot "90-recovered"
 ShowLogs "shell"
 StopAll

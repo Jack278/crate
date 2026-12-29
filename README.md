@@ -8,10 +8,15 @@
 </p>
 
 <p align="center">
-  <a href="#setup">Setup</a> &bullet; <a href="#recovery">Recovery</a> &bullet; <a href="docs/ARCHITECTURE.md">Architecture</a> &bullet; <a href="docs/TESTING.md">Testing</a>
+  <a href="#speed">Speed</a> &bullet; <a href="#setup">Setup</a> &bullet; <a href="#recovery">Recovery</a> &bullet; <a href="docs/ARCHITECTURE.md">Architecture</a> &bullet; <a href="docs/TESTING.md">Testing</a>
 </p>
 
-Crate replaces the Windows 11 Explorer shell: taskbar, tray, Start and search, notifications, desktop and file manager. It has no adverts, web results or telemetry, and never modifies `explorer.exe`.
+**A faster replacement for `explorer.exe`.** Crate is a new taskbar, Start, search, tray, desktop and file manager for Windows 11, written in Rust and drawn directly on the graphics card.
+
+- **Quick.** Folders open in half the time or less, and menus and Start appear almost at once. [See the measurements](#speed), slow parts included.
+- **Quiet.** No adverts, web results or telemetry.
+- **More capable.** Two panes, folder sizes, colour tags, bulk rename and previews are built in.
+- **Easy to leave.** Crate never modifies `explorer.exe`, and one shortcut brings it back.
 
 ![Crate's file manager with tags, folder sizes and a Markdown preview](./images/files.png)
 
@@ -19,6 +24,31 @@ Crate replaces the Windows 11 Explorer shell: taskbar, tray, Start and search, n
   <img src="./images/start.png" alt="Start with pinned apps" width="49%">
   <img src="./images/search.png" alt="Search showing apps, files and folders" width="49%">
 </p>
+
+## Speed
+
+Time from the request until the picture on the screen is finished, Windows' own animations included:
+
+| Part | Explorer | Crate | Crate is |
+| --- | ---: | ---: | --- |
+| Open the menu of a file | 744 ms | under 20 ms | over 30x faster |
+| Open another folder while one is open | 999 ms (window) | 64 ms (tab) | 15x faster |
+| Open Start | 214 ms | 21 ms | 10x faster |
+| Go into a folder with 10,000 files | 236 ms | 47 ms | 5x faster |
+| Open the first window, 10,000 files | 1,026 ms | 497 ms | 2x faster |
+| Open the first window, 40 programs with their own icons | 983 ms | 497 ms | 2x faster |
+| Open the first window, 30 files | 984 ms | 502 ms | 2x faster |
+
+**Where Crate is slow:** the first file window. It takes about half a second however few files there are, because Crate's file manager starts from nothing while Explorer is always running. Loading the graphics driver is a large part of that. Keeping the file manager ready in the background is the next thing to improve.
+
+**What to keep in mind:**
+
+- These are medians of 7 runs on one fast computer: Ryzen 9 5900X, RTX 3090, Windows 11 build 26300. Yours will differ.
+- Explorer's menu includes entries from other installed programs. Crate only asks for those under **More options**.
+- Explorer opened new windows where Crate opened tabs, and Windows' Start showed more than Crate's.
+- Signing in, search, thumbnails and copying files have not been compared.
+
+Measure your own computer with `.\scripts\compare.ps1`, after a release build. It takes about five minutes.
 
 ## What you get
 
@@ -28,7 +58,7 @@ Crate replaces the Windows 11 Explorer shell: taskbar, tray, Start and search, n
 | Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, notifications, any screen edge, every monitor |
 | Start and search | Apps, files, folders, settings and sums, with pins and folders |
 | Desktop | Wallpaper, icons, rename, drag and drop |
-| Settings | One window for the look, taskbar, Start and files. Changes apply at once |
+| Settings | One window for the look, taskbar, Start and files, with a home page that opens every part of Windows settings. Changes apply at once |
 
 If Crate keeps crashing, it hands your session back to Explorer by itself.
 
@@ -94,7 +124,7 @@ Try these in order if something goes wrong:
 
 ## Known limits
 
-- Windows refuses to start Store-only apps, such as Settings and Calculator, while Explorer is not the shell. Crate opens the matching Control Panel page instead of Settings.
+- Store apps, such as Settings and Calculator, need a part of Windows that Explorer normally starts. Crate starts it instead, if your version of Windows 11 has it. Otherwise Crate opens the matching Control Panel page in place of Settings. This is new and has not been tested with Crate as the shell yet.
 - Windows lists computers on a network only if network discovery is turned on. You can always type a name such as `\\server`.
 - Previews play what Windows itself has a decoder for.
 

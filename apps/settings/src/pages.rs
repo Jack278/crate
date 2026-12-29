@@ -2,6 +2,7 @@
 
 use crate_common::files::views::View;
 use crate_common::settings::{Accent, Edge, Files, Look, Opening, Place, Settings, Size};
+use crate_common::settings_pages::SECTIONS;
 use crate_ui::{Element, Stack, Widget};
 use crate_win::draw::{glyph, Font};
 use crate_win::theme::{accent, Theme};
@@ -15,6 +16,8 @@ const GAP: i32 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
+    /// The way into the Settings app of Windows.
+    Home,
     Appearance,
     Taskbar,
     Start,
@@ -24,7 +27,8 @@ pub enum Page {
 }
 
 impl Page {
-    const ALL: [Page; 6] = [
+    const ALL: [Page; 7] = [
+        Page::Home,
         Page::Appearance,
         Page::Taskbar,
         Page::Start,
@@ -36,6 +40,7 @@ impl Page {
     /// The word that opens this page from the command line.
     pub fn from_word(word: &str) -> Option<Page> {
         Some(match word {
+            "home" => Page::Home,
             "appearance" => Page::Appearance,
             "taskbar" => Page::Taskbar,
             "start" => Page::Start,
@@ -48,23 +53,25 @@ impl Page {
 
     fn title(self) -> &'static str {
         match self {
+            Page::Home => "Home",
             Page::Appearance => "Appearance",
             Page::Taskbar => "Taskbar",
             Page::Start => "Start and search",
             Page::Files => "File display",
             Page::FileActions => "File actions",
-            Page::System => "System",
+            Page::System => "About",
         }
     }
 
     fn glyph(self) -> &'static str {
         match self {
+            Page::Home => glyph::HOME,
             Page::Appearance => glyph::COLOUR,
             Page::Taskbar => glyph::TASKBAR,
             Page::Start => glyph::START,
             Page::Files => glyph::FOLDER,
             Page::FileActions => glyph::OPEN_WITH,
-            Page::System => glyph::SYSTEM,
+            Page::System => glyph::INFO,
         }
     }
 }
@@ -86,6 +93,7 @@ pub fn build(page: Page, s: &Settings, theme: &Theme, dpi: u32) -> Vec<Element<A
     b.text(24, 40, page.title(), Font::Title, false);
     b.y = 80;
     match page {
+        Page::Home => home(&mut b),
         Page::Appearance => appearance(&mut b, s, theme),
         Page::Taskbar => taskbar(&mut b, s),
         Page::Start => start(&mut b, s, theme),
@@ -488,42 +496,46 @@ fn place_name((across, down): (Place, Place)) -> &'static str {
     }
 }
 
-fn system(b: &mut Builder) {
-    for (glyph, title, detail, page) in [
-        (
-            glyph::CLOCK,
-            "Date and time",
-            "Clock and time zone",
-            "ms-settings:dateandtime",
-        ),
-        (
-            glyph::VOLUME,
-            "Sound",
-            "Speakers, microphones and volume",
-            "ms-settings:sound",
-        ),
-        (
-            glyph::WIFI,
-            "Network",
-            "Wi-Fi, Ethernet and VPN",
-            "ms-settings:network",
-        ),
-        (
-            glyph::APP,
-            "Installed apps",
-            "Remove or change apps",
-            "ms-settings:appsfeatures",
-        ),
-        (
-            glyph::UPDATE,
-            "Windows Update",
-            "Updates and restart times",
-            "ms-settings:windowsupdate",
-        ),
-    ] {
-        b.link(glyph, title, detail, Action::Open(page));
+/// Two columns with the main sections of the Settings app.
+fn home(b: &mut Builder) {
+    const SYMBOLS: [&str; 12] = [
+        glyph::SETTINGS,
+        glyph::SYSTEM,
+        glyph::BLUETOOTH,
+        glyph::WIFI,
+        glyph::BRUSH,
+        glyph::APP,
+        glyph::USER,
+        glyph::CLOCK,
+        glyph::GAMES,
+        glyph::ACCESS,
+        glyph::SHIELD,
+        glyph::UPDATE,
+    ];
+    b.text(68, 18, "Open a part of Windows settings", Font::Small, true);
+    b.y = 104;
+    let width = (card_width() - GAP) / 2;
+    for (i, (&(title, detail, page), glyph)) in SECTIONS.iter().zip(SYMBOLS).enumerate() {
+        let (across, down) = (i as i32 % 2, i as i32 / 2);
+        let at = (
+            SIDE + EDGE + (width + GAP) * across,
+            b.y + 66 * down,
+            width,
+            58,
+        );
+        let row = Widget::Row {
+            glyph,
+            title: title.into(),
+            detail: detail.into(),
+            mark: glyph::NEXT,
+            on: false,
+        };
+        b.place(at, Widget::Box, None);
+        b.place(at, row, Some(Action::Open(page)));
     }
-    b.y += 8;
+}
+
+fn system(b: &mut Builder) {
     let defaults = Action::Use(Settings::default());
     b.link(
         glyph::UNDO,
@@ -570,6 +582,21 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn home_opens_every_section_of_windows_settings() {
+        let s = Settings::default();
+        let opened: Vec<_> = build(Page::Home, &s, &Theme::of(&s), 96)
+            .into_iter()
+            .filter_map(|e| match e.action {
+                Some(Action::Open(page)) => Some(page),
+                _ => None,
+            })
+            .collect();
+        let sections: Vec<_> = SECTIONS.iter().map(|s| s.2).collect();
+        assert_eq!(opened, sections);
+        assert_eq!(Page::from_word("home"), Some(Page::Home));
     }
 
     #[test]
