@@ -363,7 +363,8 @@ pub fn create(
         // The program's own icon, from its resources. Crate's build scripts
         // give it the number 1.
         // SAFETY: a number in place of a name, as MAKEINTRESOURCE does.
-        hIcon: unsafe { LoadIconW(Some(instance), PCWSTR(1 as *const u16)) }.unwrap_or_default(),
+        hIcon: unsafe { LoadIconW(Some(instance), PCWSTR(std::ptr::without_provenance(1))) }
+            .unwrap_or_default(),
         lpszClassName: class.ptr(),
         ..Default::default()
     };
@@ -601,6 +602,14 @@ impl Window {
         let flags = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
         // SAFETY: takes plain values.
         let _ = unsafe { SetWindowPos(self.0, Some(after), 0, 0, 0, 0, flags) };
+    }
+
+    /// Whether the window really is above the others. Other programs can
+    /// change that.
+    pub fn is_topmost(&self) -> bool {
+        // SAFETY: takes plain values.
+        let style = unsafe { GetWindowLongPtrW(self.0, GWL_EXSTYLE) } as u32;
+        WINDOW_EX_STYLE(style).contains(WS_EX_TOPMOST)
     }
 
     /// Keep receiving mouse messages while a button is held, wherever it goes.

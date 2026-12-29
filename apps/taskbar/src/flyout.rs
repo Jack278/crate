@@ -72,6 +72,8 @@ pub struct Flyout {
     joining: RefCell<Option<Network>>,
     password: RefCell<TextField>,
     drag: RefCell<Option<Drag>>,
+    /// Only open while an icon is dragged from the bar.
+    for_drag: Cell<bool>,
     /// What was open when the panel last lost the focus, and when. Clicking
     /// the same button again should close it, not open it once more.
     closed: Cell<Option<(Content, std::time::Instant)>>,
@@ -93,6 +95,7 @@ impl Flyout {
             joining: RefCell::default(),
             password: RefCell::default(),
             drag: RefCell::default(),
+            for_drag: Cell::new(false),
             closed: Cell::new(None),
         });
         let window = window::create(
@@ -124,6 +127,13 @@ impl Flyout {
     /// focus, because that would end the drag.
     pub fn show_for_drag(&self, anchor: Rect, monitor: Monitor) {
         self.open(Content::Overflow, anchor, monitor);
+        self.for_drag.set(true);
+    }
+
+    pub fn drag_ended(&self) {
+        if self.for_drag.get() {
+            self.close();
+        }
     }
 
     fn open(&self, content: Content, anchor: Rect, monitor: Monitor) {
@@ -139,6 +149,7 @@ impl Flyout {
 
     fn close(&self) {
         self.content.set(None);
+        self.for_drag.set(false);
         self.stop_tip();
         self.joining.take();
         // Do not keep a typed password in memory longer than needed.

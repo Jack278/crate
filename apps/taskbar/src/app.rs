@@ -340,7 +340,14 @@ impl App {
         let front = shell::foreground().filter(|w| self.windows.borrow().contains(w));
         for bar in self.bars.borrow().iter() {
             let covered = front.is_some_and(|w| w.covers(bar.monitor.area));
-            if bar.topmost.replace(!covered) == covered {
+            let above = bar.window.is_topmost();
+            let expected = bar.topmost.replace(!covered);
+            if above != expected {
+                self.log(&format!("the bar changed place, above={above}"));
+            }
+            if above == covered {
+                let title = front.map(AppWindow::title).unwrap_or_default();
+                self.log(&format!("bar above={} for [{title}]", !covered));
                 bar.window.set_topmost(!covered);
             }
         }
@@ -425,10 +432,18 @@ impl App {
 
     /// End every program behind a taskbar button.
     pub fn end_task(&self, group: &Group<AppWindow>) {
-        let failed = group.windows.iter().filter(|w| w.exists());
-        // Ending one program can take several windows with it.
-        let failed = failed.filter_map(|w| w.end_task().err().filter(|_| w.exists()));
-        if let Some(e) = failed.last() {
+        let mut failed = None;
+        for window in &group.windows {
+            // Ending one program can take several windows with it.
+            if window.exists() {
+                failed = window
+                    .end_task()
+                    .err()
+                    .filter(|_| window.exists())
+                    .or(failed);
+            }
+        }
+        if let Some(e) = failed {
             let name = self.app(&group.key).name;
             self.log(&format!("could not end {name}: {e}"));
             self.notify(
@@ -678,7 +693,8 @@ impl App {
     pub fn drag_tray(&self, icon: &TrayIcon, at: (i32, i32), dpi: u32) {
         self.set_tray_target(self.tray_target_at(at.0, at.1));
         if let Some(bubble) = self.bubble.get() {
-            bubble.carry(icon.image.clone(), at, dpi);
+            let edge = self.settings.get().bar_edge;
+            bubble.carry(icon.image.clone(), at, dpi, edge);
         }
     }
 
@@ -687,6 +703,9 @@ impl App {
         let target = self.tray_target.borrow().clone();
         self.set_tray_target(None);
         self.hide_tip();
+        if let Some(flyout) = self.flyout.get() {
+            flyout.drag_ended();
+        }
         target
     }
 

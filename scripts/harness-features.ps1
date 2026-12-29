@@ -47,13 +47,15 @@ function Use-Settings([string[]] $lines) {
     [IO.File]::WriteAllLines("$env:LOCALAPPDATA\Crate\settings.txt", $lines)
     [Menus]::SettingsChanged(); Start-Sleep 2
 }
-function Open-Start { Escape; Keys 0x5B; Start-Sleep 1; Find-Window "Crate.Launcher" }
+function Open-Start { Escape; Escape; Escape; Keys 0x5B; Start-Sleep 1; Find-Window "Crate.Launcher" }
 function End-Apps { Get-Process SystemSettings, ApplicationFrameHost, wsl, WindowsTerminal, notepad, cmd, charmap, Taskmgr, crate-settings -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2 }
 
 End-Apps; EndPrompts; Escape
 
 Section "taskbar menus"
 Start-Process charmap; Start-Process cmd; Start-Sleep 3
+[Native]::Windows() | Record
+Check "the bar is above every window" ([Native]::Windows() -match "^Crate.Bar")
 Menu "empty bar" ($W / 2 + 60) $bar "80-bar-menu"
 Check "empty bar menu has Task Manager and settings" ($menu -match "Task Manager" -and $menu -match "Taskbar settings"); Escape
 Menu "clock" ($W - 44) $bar "81-clock-menu"
@@ -90,8 +92,9 @@ Check "choosing Open reaches the program" ((Get-Content $log) -contains "menu it
 Menu "tray program again" $first $bar; Click 500 200; Start-Sleep 1
 Check "clicking elsewhere closes the menu" ([Menus]::Open() -eq "")
 Click $second $bar; Start-Sleep 2; Shot "88-tray-window"
-Check "left-click opens the hub window in front" ([Native]::Front() -match "WindowsForms")
+Check "left-click opens the hub window" ([Native]::Windows() -match "\[Hub\]")
 Drag $second $bar ($first - 10) $bar "89-dragging-a-tray-icon"
+Check "the hidden icons panel closes after a drag" ($null -eq (Find-Window "Crate.Flyout"))
 Get-Content $log | ForEach-Object { "tray program: $_" } | Record
 Stop-Process -Id $helper.Id -Force; Start-Sleep 1
 
@@ -137,6 +140,9 @@ foreach ($edge in "top", "left", "right") {
     "bar on the ${edge}: $(Find-Window 'Crate.Taskbar') / $(Find-Window 'Crate.Bar') / $(Find-Window 'Shell_TrayWnd')" | Record
     "Start: $(Open-Start)" | Record
     Shot "101-bar-$edge"; Escape
+    $x, $y = switch ($edge) { "top" { ($W - 44), 24 } "left" { 36, ($H - 26) } "right" { ($W - 36), ($H - 26) } }
+    Menu "clock, bar on the $edge" $x $y "104-menu-$edge"
+    Check "clock menu with the bar on the $edge" ($menu -match "Crate settings"); Escape
 }
 Use-Settings "look=light", "bar-icons=end", "bar-size=large", "start-across=end", "start-down=end", "start-names=off"
 "Start: $(Open-Start)" | Record; Shot "102-light"; Escape

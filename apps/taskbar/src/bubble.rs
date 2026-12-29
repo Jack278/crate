@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use crate_common::layout::{popup_rect, scale, Rect};
+use crate_common::settings::Edge;
 use crate_win::draw::{Align, Font, Image, Painter};
 use crate_win::monitor::Monitor;
 use crate_win::window::{self, Handler, Kind, Message, OwnedWindow, Window};
@@ -70,12 +71,20 @@ impl Bubble {
         window.show_at(popup_rect(anchor, size, m.area, edge, px(GAP)));
     }
 
-    /// Carry an icon along under the mouse.
-    pub fn carry(&self, image: Option<Rc<Image>>, (x, y): (i32, i32), dpi: u32) {
+    /// Carry an icon along next to the mouse, away from the bar, so that it
+    /// never hides the mark that shows where it would land.
+    pub fn carry(&self, image: Option<Rc<Image>>, at: (i32, i32), dpi: u32, edge: Edge) {
         let Some(window) = self.window.get() else {
             return;
         };
         let half = scale(ICON, dpi) * 3 / 4;
+        let off = half + scale(14, dpi);
+        let (x, y) = match edge {
+            Edge::Bottom => (at.0, at.1 - off),
+            Edge::Top => (at.0, at.1 + off),
+            Edge::Left => (at.0 + off, at.1),
+            Edge::Right => (at.0 - off, at.1),
+        };
         self.dpi.set(dpi);
         self.content.replace(Some(Content::Icon(image)));
         window.show_at(Rect {

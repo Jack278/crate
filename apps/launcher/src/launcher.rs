@@ -1167,15 +1167,16 @@ impl Launcher {
         &self,
         c: &Canvas,
         view: &View,
-        theme: &Theme,
         what: &What,
         area: Rect,
         opacity: f32,
+        names: bool,
     ) {
+        let theme = &self.theme.get();
         let px = |v| view.px(v);
-        let names = self.settings.get().start_names;
         // Without names the icons sit in the middle.
-        let top = area.top + px(if names { 14 } else { 28 });
+        let middle = !self.settings.get().start_names;
+        let top = area.top + px(if middle { 28 } else { 14 });
         let square = |size: i32, top: i32| {
             let left = area.left + (area.width() - size) / 2;
             Rect {
@@ -1229,6 +1230,7 @@ impl Launcher {
         self.draw_heading(c, view, theme, shown.is_empty(), moving.is_some());
 
         let landing = moving.and_then(|d| self.landing(&shown, d, d.at));
+        let names = self.settings.get().start_names;
         for (i, tile) in shown.iter().enumerate() {
             let area = view.tile(i);
             let plate = area.inset(px(3));
@@ -1240,7 +1242,7 @@ impl Launcher {
             }
             let lifted = moving.is_some_and(|d| d.from == i);
             let opacity = if lifted { 0.25 } else { 1.0 };
-            self.draw_tile(c, view, theme, &tile.what, area, opacity);
+            self.draw_tile(c, view, &tile.what, area, opacity, names);
         }
         if let Some(Drop::Gap(gap)) = landing {
             let line = view.gap(gap, shown.len());
@@ -1255,7 +1257,8 @@ impl Launcher {
                 top: home.top + dy,
                 bottom: home.bottom + dy,
             };
-            self.draw_tile(c, view, theme, &tile.what, area, 0.9);
+            // The name would only cover the names underneath.
+            self.draw_tile(c, view, &tile.what, area, 0.9, false);
         }
     }
 
