@@ -1,7 +1,8 @@
 //! Installs and removes Crate for the current user.
 //!
-//! It copies the executables and sets one per-user registry value. It never
-//! touches explorer.exe, other users or machine-wide settings.
+//! It copies the executables, sets the per-user shell value and lists Crate
+//! under Installed apps. It never touches explorer.exe, other users or
+//! machine-wide settings.
 
 #![forbid(unsafe_code)]
 
@@ -117,12 +118,37 @@ If you are ever stuck without a taskbar:
         let source = source.parent().ok_or("cannot find my own folder")?;
         let target = install_dir()?;
         copy_all(source, &target)?;
+        if let Err(e) = list_as_installed(&target) {
+            println!("Crate will be missing from Installed apps: {e}");
+        }
         // Last, so a failed copy can never leave a shell setting that points
         // at a missing file.
         session::set_crate_shell(&target.join(SHELL_CORE_EXE)).map_err(|e| e.to_string())?;
         println!("Crate will start at your next sign-in.");
         println!("To get Explorer back at any time, press Ctrl+Alt+Shift+E.");
         Ok(())
+    }
+
+    /// Show Crate, with its icon, under Installed apps in Settings.
+    fn list_as_installed(target: &Path) -> crate_win::Result<()> {
+        let setup = target.join(SETUP_EXE);
+        for (name, value) in [
+            ("DisplayName", "Crate".to_string()),
+            ("DisplayVersion", env!("CARGO_PKG_VERSION").to_string()),
+            (
+                "DisplayIcon",
+                target.join(SHELL_CORE_EXE).display().to_string(),
+            ),
+            ("InstallLocation", target.display().to_string()),
+            (
+                "UninstallString",
+                format!("\"{}\" uninstall", setup.display()),
+            ),
+        ] {
+            registry::write_user_string(UNINSTALL_KEY, name, &value)?;
+        }
+        registry::write_user_u32(UNINSTALL_KEY, "NoModify", 1)?;
+        registry::write_user_u32(UNINSTALL_KEY, "NoRepair", 1)
     }
 
     fn copy_all(source: &Path, target: &Path) -> Outcome {
@@ -151,6 +177,9 @@ If you are ever stuck without a taskbar:
                 .as_deref()
                 .unwrap_or("Explorer (default)")
         );
+        if let Err(e) = registry::delete_user_key(UNINSTALL_KEY) {
+            println!("Crate may still show under Installed apps: {e}");
+        }
         let target = install_dir()?;
         let kept: Vec<_> = ALL_EXES
             .into_iter()

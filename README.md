@@ -41,7 +41,7 @@ Crate replaces the Windows 11 Explorer shell: the taskbar, tray, Start and searc
 - No adverts, promoted content, web results or telemetry.
 - Almost nothing polls. The clock updates once a minute, and a file check every 2 seconds spots new notifications.
 - Each part is its own process, so one crash does not take down the rest.
-- It never modifies `explorer.exe`. Installing sets one registry value for your user, and removing Crate puts it back.
+- It never modifies `explorer.exe`. Installing changes your user's shell setting and adds Crate to Installed apps. Removing Crate undoes both.
 - If Crate keeps crashing, it hands your session back to Explorer by itself.
 - All `unsafe` code lives in one crate, and every block explains why it is sound.
 
@@ -65,27 +65,76 @@ Crate replaces the Windows 11 Explorer shell: the taskbar, tray, Start and searc
 
 ## Setup
 
-You need Windows 11, [Rust](https://rustup.rs/) and the Visual Studio C++ build tools.
+You need a Windows 11 virtual machine with a snapshot to go back to.
+
+### 1. Install the build tools
+
+Install [Rust](https://rustup.rs/). If its installer offers to add Visual Studio, you can skip that.
+
+Rust also needs a linker, the tool that turns compiled code into an `.exe`. Pick **one**:
+
+| Linker | Choose it if | How to get it |
+| --- | --- | --- |
+| MinGW | You want the smaller download | `winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e` |
+| Visual Studio C++ build tools | You already have them | Nothing to do |
+
+These are only for building. The finished programs need nothing except Windows, so you can also build on one computer and [copy them to another](#install-without-building).
+
+### 2. Get the code
 
 ```powershell
 git clone https://github.com/Jack278/Crate.git
 cd Crate
-cargo build --release
 ```
 
-Try it next to Explorer first. This changes no settings:
+### 3. Replace Explorer
+
+Run this from a normal prompt, not as administrator:
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install.ps1
+```
+
+Then sign out and back in. The script finds your linker, builds Crate, copies it to `%LOCALAPPDATA%\Programs\Crate` and makes it your shell. It only affects your user, and `explorer.exe` itself is not changed.
+
+| To | Do this |
+| --- | --- |
+| Get Explorer back now | Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
+| Remove Crate | Run the same command with `-Uninstall` on the end, then sign out and back in |
+| Update Crate | Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>, run `git pull`, then run the script again |
+
+### Try it without replacing Explorer
+
+This runs Crate next to Explorer and changes no settings. With MinGW:
+
+```powershell
+rustup toolchain install stable-x86_64-pc-windows-gnu
+cargo +stable-x86_64-pc-windows-gnu build --release
 .\target\release\crate-shell-core.exe --alongside
 ```
 
-Close it from the orange menu button, or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>.
+With the Visual Studio tools, skip the first line and use plain `cargo build --release`.
 
-To make it your shell inside a virtual machine, install it from a normal prompt, not as administrator. Then sign out and back in:
+Close Crate from the orange menu button, or press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd>.
+
+### Install without building
+
+Copy `scripts\install.ps1` and the `.exe` files from `target\release` to the other computer. If they are all in one folder, run this there:
 
 ```powershell
-.\target\release\crate-setup.exe install
+powershell -ExecutionPolicy Bypass -File install.ps1 -Bin .
 ```
+
+### If the build fails
+
+| Message | Fix |
+| --- | --- |
+| ``linker `link.exe` not found`` | Rust is looking for Visual Studio. Use the install script, or add `+stable-x86_64-pc-windows-gnu` after `cargo` |
+| `error calling dlltool` | MinGW is missing, or was installed after this prompt opened. Open a new one |
+
+### Other commands
+
+The programs are in `target\release`, and in `%LOCALAPPDATA%\Programs\Crate` once installed.
 
 | Command | What it does |
 | --- | --- |
@@ -120,6 +169,18 @@ Try these in order if something goes wrong:
    Then sign out and back in.
 
 ## How it fits together
+
+Each program has its own name and icon in Task Manager:
+
+| Icon | Name | Program | Job |
+| :---: | --- | --- | --- |
+| <img src="./images/icons/shell.ico" alt="" width="24"> | Crate Shell | `crate-shell-core` | Starts and restarts the others |
+| <img src="./images/icons/taskbar.ico" alt="" width="24"> | Crate Taskbar | `crate-taskbar` | Taskbar, tray and notifications |
+| <img src="./images/icons/launcher.ico" alt="" width="24"> | Crate Start and Search | `crate-launcher` | Start and search |
+| <img src="./images/icons/desktop.ico" alt="" width="24"> | Crate Desktop | `crate-desktop` | Wallpaper and icons |
+| <img src="./images/icons/indexer.ico" alt="" width="24"> | Crate File Index | `crate-indexer` | Optional file index service |
+| <img src="./images/icons/setup.ico" alt="" width="24"> | Crate Setup | `crate-setup` | Installs and removes Crate |
+| <img src="./images/icons/probe.ico" alt="" width="24"> | Crate Probe | `crate-probe` | Checks and measurements |
 
 ```mermaid
 flowchart TD
@@ -168,3 +229,5 @@ A box is ticked only when the milestone has been shown to work on Windows 11 and
 
 - [windows](https://github.com/microsoft/windows-rs), with its companions `windows-core` and `windows-numerics` - Microsoft's Rust bindings for the Windows API.
 - [memchr](https://github.com/BurntSushi/memchr) - fast text search for the file index.
+
+The install script, the icons and the code that puts them into each program use only Windows and Rust's standard library.

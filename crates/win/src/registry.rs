@@ -126,6 +126,20 @@ pub fn delete_user_value(path: &str, name: &str) -> Result<()> {
     status.ok()
 }
 
+/// Delete a key under `HKEY_CURRENT_USER` and everything in it. A missing key
+/// is a success.
+pub fn delete_user_key(path: &str) -> Result<()> {
+    // An empty path would mean the whole hive.
+    assert!(!path.is_empty());
+    let path = Wide::new(path);
+    // SAFETY: the string is live and NUL-terminated.
+    let status = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, path.ptr()) };
+    if status == ERROR_FILE_NOT_FOUND {
+        return Ok(());
+    }
+    status.ok()
+}
+
 /// Create a key that Windows discards when the user signs out.
 /// Returns true if it did not exist, so it is a once-per-session latch.
 pub fn create_session_latch(path: &str) -> Result<bool> {

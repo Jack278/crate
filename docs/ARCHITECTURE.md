@@ -9,10 +9,12 @@ apps/launcher     Start and search.
 apps/desktop      Wallpaper and icons.
 apps/indexer      File name index. A Windows service, the only elevated part.
 crates/common     Logic with no Windows calls. Tested on any operating system.
+crates/resources  Build helper that gives each program its name and icon.
 crates/win        Safe wrappers for Windows calls. The only place with `unsafe`.
 tools/setup       Install, uninstall and status.
 tools/probe       Risk checks and measurements.
-scripts           A scripted run for a disposable Windows 11 machine.
+scripts           The install script, icon drawings, and a scripted run for a
+                  disposable Windows 11 machine.
 ```
 
 The desktop is a separate process because its right-click menus load other companies' code. If that crashes, only the desktop restarts. `files` gets its own folder in milestone 6.
