@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use crate_common::names::*;
+use crate_common::settings::Settings;
+use crate_common::store::Store;
 
 use crate::registry::{self, Hive};
 use crate::{process, Result};
@@ -79,4 +81,20 @@ pub fn data_dir() -> Option<PathBuf> {
 
 pub fn log_dir() -> Option<PathBuf> {
     Some(data_dir()?.join("logs"))
+}
+
+fn settings_store() -> Store {
+    Store::new(data_dir(), SETTINGS)
+}
+
+/// What the user chose in Crate Settings.
+pub fn settings() -> Settings {
+    Settings::from_lines(&settings_store().load())
+}
+
+/// Save a change and tell every part of Crate about it.
+pub fn save_settings(settings: &Settings) -> std::io::Result<()> {
+    settings_store().save(&settings.to_lines())?;
+    crate::window::broadcast(crate::window::registered_message(SETTINGS_MESSAGE));
+    Ok(())
 }

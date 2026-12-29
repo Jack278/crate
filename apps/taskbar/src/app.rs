@@ -7,11 +7,12 @@ use std::sync::mpsc::{Receiver, Sender};
 
 use crate_common::clock::ms_until_next_minute;
 use crate_common::groups::{Group, Order};
-use crate_common::layout::{bar_rect, scale, Rect};
+use crate_common::layout::{bar_rect, beside_bar, scale, Rect};
 use crate_common::log::Log;
 use crate_common::names::*;
 use crate_common::notify::Notifications;
 use crate_common::placement::Placements;
+use crate_common::settings::Settings;
 use crate_common::store::Store;
 use crate_common::tray::{self, Area, Click, Command, IconKey, Part, TrayModel, TrayOrder};
 use crate_common::windows_list::merge_order;
@@ -28,6 +29,7 @@ use crate_win::window::{self, Handler, Kind, Message, OwnedWindow, Window};
 use crate_win::{audio, dragdrop, icons, session, toasts, wlan, Result};
 
 use crate::bar::{Bar, BarDrop};
+use crate::bubble::Bubble;
 use crate::flyout::{Content, Flyout};
 use crate::preview::Preview;
 use crate::toast::Toasts;
@@ -65,8 +67,12 @@ struct BarWindow {
     topmost: Cell<bool>,
 }
 
+/// Where a dragged tray icon would land, and the icon it would go in front of.
+type TrayTarget = (Area, Option<String>);
+
 pub struct App {
     pub mode: Mode,
+    pub settings: Cell<Settings>,
     pub factory: Factory,
     pub theme: Cell<Theme>,
     pub groups: RefCell<Vec<Group<AppWindow>>>,
@@ -80,6 +86,9 @@ pub struct App {
     pub flyout: OnceCell<Rc<Flyout>>,
     pub preview: OnceCell<Rc<Preview>>,
     pub toasts: OnceCell<Rc<Toasts>>,
+    pub bubble: OnceCell<Rc<Bubble>>,
+    /// Set while a tray icon is being dragged over somewhere it can go.
+    pub tray_target: RefCell<Option<TrayTarget>>,
     installed: RefCell<Vec<InstalledApp>>,
     order: RefCell<Order>,
     windows: RefCell<Vec<AppWindow>>,
@@ -101,6 +110,7 @@ pub struct App {
     updates: Receiver<Update>,
     window_event: Cell<u32>,
     pins_message: u32,
+    settings_message: u32,
     refresh_pending: Cell<bool>,
     /// Whether the optional source of window events works here.
     hook_seen: Cell<bool>,
@@ -144,6 +154,7 @@ fn run(log: Log) -> Result<()> {
 
     let app = Rc::new(App {
         mode,
+        settings: Cell::new(session::settings()),
         factory: Factory::new()?,
         theme: Cell::new(Theme::current()),
         groups: RefCell::default(),
@@ -158,6 +169,8 @@ fn run(log: Log) -> Result<()> {
         flyout: OnceCell::new(),
         preview: OnceCell::new(),
         toasts: OnceCell::new(),
+        bubble: OnceCell::new(),
+        tray_target: RefCell::default(),
         installed: RefCell::default(),
         order: RefCell::new(Order::new(pin_store.load())),
         windows: RefCell::default(),
@@ -179,12 +192,14 @@ fn run(log: Log) -> Result<()> {
         updates,
         window_event: Cell::new(0),
         pins_message: window::registered_message(PINS_MESSAGE),
+        settings_message: window::registered_message(SETTINGS_MESSAGE),
         refresh_pending: Cell::new(false),
         hook_seen: Cell::new(false),
         ready: Cell::new(false),
         log,
     });
     let _ = handler.0.set(app.clone());
+    window::dark_menus(app.theme.get().dark);
 
     match shell::watch_windows(&control) {
         Ok(id) => app.window_event.set(id),
@@ -199,6 +214,7 @@ fn run(log: Log) -> Result<()> {
     let _ = app.flyout.set(Flyout::new(&app)?);
     let _ = app.preview.set(Preview::new(&app)?);
     let _ = app.toasts.set(Toasts::new(&app)?);
+    let _ = app.bubble.set(Bubble::new(&app)?);
 
     if mode == Mode::Shell {
         if let Err(e) = shell::hide_minimised_windows(&app.control) {
@@ -237,22 +253,47 @@ impl App {
         self.bars.replace(bars);
     }
 
-    fn create_bar(self: &Rc<Self>, m: Monitor) -> Result<BarWindow> {
+    /// The strip that the bar covers on a monitor.
+    pub fn bar_area(&self, m: &Monitor) -> Rect {
         let area = match self.mode {
-            Mode::Shell => {
-                let bar = bar_rect(m.area, m.dpi);
-                let work = Rect {
-                    bottom: bar.top,
-                    ..m.area
-                };
-                if let Err(e) = monitor::set_work_area(work) {
-                    self.log(&format!("could not reserve space: {e}"));
-                }
-                bar
-            }
-            // Sit on top of Explorer's taskbar space, not over it.
-            Mode::Alongside => bar_rect(m.work, m.dpi),
+            Mode::Shell => m.area,
+            // Sit next to Explorer's taskbar, not over it.
+            Mode::Alongside => m.work,
         };
+        bar_rect(area, m.dpi, &self.settings.get())
+    }
+
+    /// The part of a monitor that the bar leaves free.
+    pub fn free_area(&self, m: &Monitor) -> Rect {
+        beside_bar(m.area, self.bar_area(m), self.settings.get().bar_edge)
+    }
+
+    /// Crate Settings saved something.
+    fn reload_settings(&self) {
+        self.settings.set(session::settings());
+        self.reload_theme();
+        self.schedule_rebuild();
+    }
+
+    fn reload_theme(&self) {
+        let theme = Theme::current();
+        if self.theme.replace(theme) != theme {
+            window::dark_menus(theme.dark);
+            self.redraw();
+        }
+    }
+
+    fn create_bar(self: &Rc<Self>, m: Monitor) -> Result<BarWindow> {
+        let area = self.bar_area(&m);
+        if self.mode == Mode::Shell {
+            if let Err(e) = monitor::set_work_area(self.free_area(&m)) {
+                self.log(&format!("could not reserve space: {e}"));
+            }
+            if m.primary {
+                // Some apps look at this window to find out where the bar is.
+                self.control.set_area(area);
+            }
+        }
         let bar = Rc::new(Bar::new(self.clone(), m));
         let window = window::create(
             "Crate.Bar",
@@ -299,7 +340,14 @@ impl App {
         let front = shell::foreground().filter(|w| self.windows.borrow().contains(w));
         for bar in self.bars.borrow().iter() {
             let covered = front.is_some_and(|w| w.covers(bar.monitor.area));
-            if bar.topmost.replace(!covered) == covered {
+            let above = bar.window.is_topmost();
+            let expected = bar.topmost.replace(!covered);
+            if above != expected {
+                self.log(&format!("the bar changed place, above={above}"));
+            }
+            if above == covered {
+                let title = front.map(AppWindow::title).unwrap_or_default();
+                self.log(&format!("bar above={} for [{title}]", !covered));
                 bar.window.set_topmost(!covered);
             }
         }
@@ -382,7 +430,38 @@ impl App {
         self.redraw();
     }
 
+    /// End every program behind a taskbar button.
+    pub fn end_task(&self, group: &Group<AppWindow>) {
+        let mut failed = None;
+        for window in &group.windows {
+            // Ending one program can take several windows with it.
+            if window.exists() {
+                failed = window
+                    .end_task()
+                    .err()
+                    .filter(|_| window.exists())
+                    .or(failed);
+            }
+        }
+        if let Some(e) = failed {
+            let name = self.app(&group.key).name;
+            self.log(&format!("could not end {name}: {e}"));
+            self.notify(
+                "Crate",
+                &format!("{name} is still running"),
+                "It may run as administrator. Try ending it in Task Manager.",
+            );
+        }
+    }
+
     pub fn app(&self, key: &str) -> InstalledApp {
+        if key.to_ascii_lowercase().ends_with(SETTINGS_EXE) {
+            return InstalledApp {
+                name: "Crate Settings".into(),
+                id: key.to_string(),
+                program: Some(key.to_string()),
+            };
+        }
         self.installed
             .borrow()
             .iter()
@@ -587,6 +666,75 @@ impl App {
         self.tray_changed();
     }
 
+    /// Where something let go at a point on the screen would land.
+    fn tray_target_at(&self, sx: i32, sy: i32) -> Option<TrayTarget> {
+        let flyout = self.flyout.get();
+        if let Some(before) = flyout.and_then(|f| f.overflow_position(sx, sy)) {
+            return Some((Area::Overflow, before));
+        }
+        let (bar, monitor) = self.bar_at(sx, sy).filter(|(_, m)| m.primary)?;
+        let (x, y) = bar.to_client(sx, sy);
+        let at = crate::bar::layout_of(self, &bar, &monitor).tray_position(x, y);
+        let icons = self.tray_icons(Area::Visible);
+        Some((Area::Visible, icons.get(at).map(|i| i.id.clone())))
+    }
+
+    fn set_tray_target(&self, target: Option<TrayTarget>) {
+        if *self.tray_target.borrow() != target {
+            self.tray_target.replace(target);
+            self.redraw();
+            if let Some(flyout) = self.flyout.get() {
+                flyout.redraw();
+            }
+        }
+    }
+
+    /// Show a tray icon under the mouse, and mark where it would land.
+    pub fn drag_tray(&self, icon: &TrayIcon, at: (i32, i32), dpi: u32) {
+        self.set_tray_target(self.tray_target_at(at.0, at.1));
+        if let Some(bubble) = self.bubble.get() {
+            let edge = self.settings.get().bar_edge;
+            bubble.carry(icon.image.clone(), at, dpi, edge);
+        }
+    }
+
+    /// Stop dragging. Returns where the icon should go, if anywhere.
+    pub fn stop_tray_drag(&self) -> Option<TrayTarget> {
+        let target = self.tray_target.borrow().clone();
+        self.set_tray_target(None);
+        self.hide_tip();
+        if let Some(flyout) = self.flyout.get() {
+            flyout.drag_ended();
+        }
+        target
+    }
+
+    /// The mouse rests on a tray icon: let its app know, and say what it is.
+    pub fn rest_on_tray(&self, icon: &tray::TrayIcon, anchor: Rect, m: Monitor) {
+        self.hover_tray(icon, true);
+        if !icon.own_popup() {
+            self.tip(&icon.tip, anchor, m);
+        }
+    }
+
+    pub fn hover_tray(&self, icon: &tray::TrayIcon, over: bool) {
+        let (x, y) = window::cursor();
+        let messages = tray::hover_messages(icon, over, x, y);
+        shell::send_tray_hover(icon.hwnd, icon.callback, &messages);
+    }
+
+    pub fn tip(&self, text: &str, anchor: Rect, m: Monitor) {
+        if let Some(bubble) = self.bubble.get() {
+            bubble.tip(text, anchor, m);
+        }
+    }
+
+    pub fn hide_tip(&self) {
+        if let Some(bubble) = self.bubble.get() {
+            bubble.hide();
+        }
+    }
+
     pub fn click_tray(&self, icon: &tray::TrayIcon, click: Click) {
         let (x, y) = window::cursor();
         let messages = tray::click_messages(icon, click, x, y);
@@ -739,14 +887,15 @@ impl Handler for Control {
                 None
             }
             Message::SettingChange => {
-                let theme = Theme::current();
-                if app.theme.replace(theme) != theme {
-                    app.redraw();
-                }
+                app.reload_theme();
                 None
             }
             Message::Other { id, .. } if id == app.pins_message => {
                 app.reload_pins();
+                Some(0)
+            }
+            Message::Other { id, .. } if id == app.settings_message => {
+                app.reload_settings();
                 Some(0)
             }
             Message::Other { id, wparam, lparam } if id != 0 && id == app.window_event.get() => {

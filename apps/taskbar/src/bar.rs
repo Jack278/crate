@@ -3,12 +3,15 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate_common::groups::Group;
 use crate_common::layout::{scale, BarLayout, Hit, Rect};
 use crate_common::names::{Mode, OPEN_START_MESSAGE, STOP_EVENT};
-use crate_common::tray::{Area, Click};
+use crate_common::settings::Edge;
+use crate_common::tray::{self, Area, Click};
 use crate_win::dragdrop::{DropTarget, Effect};
 use crate_win::draw::{glyph, Align, Canvas, Font, Painter};
 use crate_win::monitor::Monitor;
+use crate_win::shell::AppWindow;
 use crate_win::sync::Event;
 use crate_win::window::{self, Handler, Message, Window};
 use crate_win::{audio, power, process, shell, wlan};
@@ -19,9 +22,12 @@ use crate::worker::detached;
 
 const TIMER_PREVIEW: usize = 1;
 const TIMER_SPRING: usize = 2;
+const TIMER_TIP: usize = 3;
 const PREVIEW_DELAY_MS: u32 = 350;
 /// Holding files over a button this long brings its window forward.
 const SPRING_MS: u32 = 600;
+/// The mouse has to rest this long before a tip appears.
+pub const TIP_MS: u32 = 450;
 pub const DRAG_DISTANCE: i32 = 6;
 
 struct Drag {
@@ -37,25 +43,23 @@ pub struct Bar {
     painter: Painter,
     hover: Cell<Option<Hit>>,
     drag: RefCell<Option<Drag>>,
+    /// The tray icon whose app was told that the mouse is on it.
+    resting: RefCell<Option<tray::TrayIcon>>,
+    /// A program is being dragged over the bar and would be pinned.
+    pinning: Cell<bool>,
 }
 
 /// The layout of a bar window. Tray icons belong to the main monitor only.
 pub fn layout_of(app: &App, window: &Window, monitor: &Monitor) -> BarLayout {
-    let (width, height) = window.client_size();
     let tray = monitor.primary.then(|| app.tray_icons(Area::Visible).len());
     let apps = app.groups.borrow().len();
-    BarLayout::new(width, height, monitor.dpi, apps, tray)
-}
-
-/// The tray icon that something dropped at `x` should go in front of.
-pub fn tray_position(app: &App, layout: &BarLayout, x: i32) -> Option<String> {
-    let icons = app.tray_icons(Area::Visible);
-    layout
-        .tray
-        .iter()
-        .zip(&icons)
-        .find(|(slot, _)| x < (slot.left + slot.right) / 2)
-        .map(|(_, icon)| icon.id.clone())
+    BarLayout::new(
+        window.client_size(),
+        monitor.dpi,
+        &app.settings.get(),
+        apps,
+        tray,
+    )
 }
 
 fn centred(area: Rect, size: i32) -> Rect {
@@ -77,6 +81,8 @@ impl Bar {
             painter: Painter::default(),
             hover: Cell::new(None),
             drag: RefCell::default(),
+            resting: RefCell::default(),
+            pinning: Cell::new(false),
         }
     }
 
@@ -134,19 +140,21 @@ impl Bar {
 
         hot(Hit::Clock, layout.clock);
         let (time, date) = &*self.app.clock.borrow();
-        let half = layout.clock.height() / 2;
-        let line = |top: i32, bottom: i32| Rect {
+        let half = (layout.clock.top + layout.clock.bottom) / 2;
+        let (align, edge) = if layout.vertical {
+            (Align::Centre, 0)
+        } else {
+            (Align::Right, px(14))
+        };
+        // Two lines that meet in the middle, whatever the size of the bar.
+        let line = |top: i32| Rect {
             top,
-            bottom,
-            right: layout.clock.right - px(14),
+            bottom: top + px(18),
+            right: layout.clock.right - edge,
             ..layout.clock
         };
-        let (upper, lower) = (
-            line(px(5), half + px(1)),
-            line(half - px(1), layout.clock.height() - px(5)),
-        );
-        c.text(time, upper, Align::Right, Font::Small, theme.text);
-        c.text(date, lower, Align::Right, Font::Small, theme.muted);
+        c.text(time, line(half - px(18)), align, Font::Small, theme.text);
+        c.text(date, line(half - px(1)), align, Font::Small, theme.muted);
         if self.app.notifications.borrow().unread > 0 {
             let dot = Rect {
                 left: layout.clock.right - px(9),
@@ -181,6 +189,28 @@ impl Bar {
             }
         }
 
+        if let Some((Area::Visible, before)) = &*self.app.tray_target.borrow() {
+            let at = before
+                .as_ref()
+                .and_then(|b| icons.iter().position(|i| i.id == *b))
+                .unwrap_or(icons.len());
+            let line = layout.tray_gap(at, px(3));
+            let line = if layout.vertical {
+                Rect {
+                    left: line.left + px(12),
+                    right: line.right - px(12),
+                    ..line
+                }
+            } else {
+                Rect {
+                    top: line.top + px(8),
+                    bottom: line.bottom - px(8),
+                    ..line
+                }
+            };
+            c.fill(line, px(1) as f32, theme.accent);
+        }
+
         hot(Hit::Wifi, layout.wifi);
         match self.app.wifi.borrow().connected() {
             Some(_) => symbol(glyph::WIFI, layout.wifi, theme.text),
@@ -196,78 +226,140 @@ impl Bar {
     fn draw_apps(&self, c: &Canvas, layout: &BarLayout) {
         let theme = self.app.theme.get();
         let px = |v: i32| self.px(v);
-        let active = self.app.active.get();
-        let flashing = self.app.flashing.borrow();
         let drag = self.drag.borrow();
         let groups = self.app.groups.borrow();
-        for (i, (group, slot)) in groups.iter().zip(&layout.apps).enumerate() {
-            let mut slot = *slot;
-            let lifted = drag.as_ref().filter(|d| d.moving && d.hit == Hit::App(i));
-            if let Some(d) = lifted {
-                let by = d.at.0 - d.start.0;
-                slot.left += by;
-                slot.right += by;
-            }
-            let body = slot.inset(px(4));
-            let is_active = active.is_some_and(|w| group.windows.contains(&w));
-            let calls = group.windows.iter().any(|w| flashing.contains(&w.key()));
-            let radius = px(6) as f32;
-            if calls {
-                c.fill(body, radius, theme.accent.fade(0.35));
-            } else if is_active {
-                c.fill(body, radius, theme.active);
-            } else if self.hover.get() == Some(Hit::App(i)) || lifted.is_some() {
-                c.fill(body, radius, theme.hover);
-            }
-            let icon = centred(slot, px(24).min(slot.width()));
-            match self.app.icon(&group.key, group.windows.first().copied()) {
-                Some(image) => c.image(&image, icon, 1.0),
-                None => {
-                    let name = self.app.app(&group.key).name;
-                    let first: String = name.chars().take(1).collect();
-                    c.fill(icon, px(4) as f32, theme.field);
-                    c.text(&first, icon, Align::Centre, Font::Strong, theme.text);
+        let lifted = drag
+            .as_ref()
+            .filter(|d| d.moving)
+            .and_then(|d| match d.hit {
+                Hit::App(from) => Some((from, layout.app_position(d.at.0, d.at.1), d)),
+                _ => None,
+            });
+        // Where a dragged button, or a new pin, is going to be.
+        let mark = |slot: Rect| {
+            let area = slot.inset(px(4));
+            c.fill(area, px(6) as f32, theme.accent.fade(0.18));
+            c.outline(area, px(6) as f32, px(2) as f32, theme.accent);
+        };
+        if let Some(slot) = lifted.and_then(|(_, to, _)| layout.apps.get(to)) {
+            mark(*slot);
+        }
+        for (i, group) in groups.iter().enumerate().take(layout.apps.len()) {
+            // The other buttons make room, as they will be after the drop.
+            let at = match lifted {
+                Some((from, _, _)) if i == from => continue,
+                Some((from, to, _)) => {
+                    let rest = i - usize::from(i > from);
+                    rest + usize::from(rest >= to)
                 }
-            }
-            // Wide for the active app, a pair of dots for several windows.
-            let middle = (slot.left + slot.right) / 2;
-            let mark = |left: i32, right: i32, colour| {
-                let area = Rect {
-                    left: middle + px(left),
-                    right: middle + px(right),
-                    top: slot.bottom - px(5),
-                    bottom: slot.bottom - px(2),
-                };
-                c.fill(area, px(1) as f32, colour);
+                None => i,
             };
-            match (is_active, group.windows.len()) {
-                (_, 0) => {}
-                (true, _) => mark(-8, 8, theme.accent),
-                (false, 1) => mark(-3, 3, theme.muted),
-                (false, _) => {
-                    mark(-7, -1, theme.muted);
-                    mark(1, 7, theme.muted);
-                }
+            if let Some(slot) = layout.apps.get(at) {
+                let hot = lifted.is_none() && self.hover.get() == Some(Hit::App(i));
+                self.draw_app(c, group, *slot, hot);
             }
+        }
+        if let Some((from, _, d)) = lifted {
+            if let (Some(group), Some(slot)) = (groups.get(from), layout.apps.get(from)) {
+                let by = layout.along(d.at.0 - d.start.0, d.at.1 - d.start.1);
+                let slot = if layout.vertical {
+                    Rect {
+                        top: slot.top + by,
+                        bottom: slot.bottom + by,
+                        ..*slot
+                    }
+                } else {
+                    Rect {
+                        left: slot.left + by,
+                        right: slot.right + by,
+                        ..*slot
+                    }
+                };
+                self.draw_app(c, group, slot, true);
+            }
+        }
+        if self.pinning.get() {
+            let last = *layout.apps.last().unwrap_or(&layout.start);
+            mark(if layout.vertical {
+                Rect {
+                    top: last.bottom,
+                    bottom: last.bottom + last.height(),
+                    ..last
+                }
+            } else {
+                Rect {
+                    left: last.right,
+                    right: last.right + last.width(),
+                    ..last
+                }
+            });
         }
     }
 
-    fn on_screen(&self, window: &Window, area: Rect) -> Rect {
-        let (left, top) = window.to_screen(area.left, area.top);
-        Rect {
-            left,
-            top,
-            right: left + area.width(),
-            bottom: top + area.height(),
+    fn draw_app(&self, c: &Canvas, group: &Group<AppWindow>, slot: Rect, hot: bool) {
+        let theme = self.app.theme.get();
+        let px = |v: i32| self.px(v);
+        let active = self.app.active.get();
+        let flashing = self.app.flashing.borrow();
+        let is_active = active.is_some_and(|w| group.windows.contains(&w));
+        let calls = group.windows.iter().any(|w| flashing.contains(&w.key()));
+        let body = slot.inset(px(4));
+        let radius = px(6) as f32;
+        if calls {
+            c.fill(body, radius, theme.accent.fade(0.35));
+        } else if is_active {
+            c.fill(body, radius, theme.active);
+        } else if hot {
+            c.fill(body, radius, theme.hover);
+        }
+        let icon = centred(slot, px(24).min(slot.width()).min(slot.height()));
+        match self.app.icon(&group.key, group.windows.first().copied()) {
+            Some(image) => c.image(&image, icon, 1.0),
+            None => {
+                let name = self.app.app(&group.key).name;
+                let first: String = name.chars().take(1).collect();
+                c.fill(icon, px(4) as f32, theme.field);
+                c.text(&first, icon, Align::Centre, Font::Strong, theme.text);
+            }
+        }
+        // Wide for the active app, a pair of dots for several windows. They
+        // sit on the side of the button nearest to the edge of the screen.
+        let (x, y) = ((slot.left + slot.right) / 2, (slot.top + slot.bottom) / 2);
+        let mark = |from: i32, to: i32, colour| {
+            let (near, far) = (px(2), px(5));
+            let along = |middle: i32| (middle + px(from), middle + px(to));
+            let ((left, right), (top, bottom)) = match self.app.settings.get().bar_edge {
+                Edge::Bottom => (along(x), (slot.bottom - far, slot.bottom - near)),
+                Edge::Top => (along(x), (slot.top + near, slot.top + far)),
+                Edge::Left => ((slot.left + near, slot.left + far), along(y)),
+                Edge::Right => ((slot.right - far, slot.right - near), along(y)),
+            };
+            let area = Rect {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            c.fill(area, px(1) as f32, colour);
+        };
+        match (is_active, group.windows.len()) {
+            (_, 0) => {}
+            (true, _) => mark(-8, 8, theme.accent),
+            (false, 1) => mark(-3, 3, theme.muted),
+            (false, _) => {
+                mark(-7, -1, theme.muted);
+                mark(1, 7, theme.muted);
+            }
         }
     }
 
     fn click(&self, window: &Window, hit: Hit) {
         self.hide_preview();
+        self.stop_tip(window);
         let layout = self.layout(window);
         let open = |content, area| {
             if let Some(flyout) = self.app.flyout.get() {
-                flyout.toggle(content, self.on_screen(window, area), self.monitor);
+                flyout.toggle(content, window.rect_to_screen(area), self.monitor);
             }
         };
         match hit {
@@ -315,7 +407,7 @@ impl Bar {
             if group.windows.is_empty() {
                 preview.hide();
             } else {
-                preview.show(&group.windows, self.on_screen(window, slot), self.monitor);
+                preview.show(&group.windows, window.rect_to_screen(slot), self.monitor);
             }
         }
     }
@@ -331,34 +423,42 @@ impl Bar {
             Mode::Shell => "Switch back to Explorer",
             Mode::Alongside => "Close Crate",
         };
-        let items = [
-            Some("Files"),
-            Some("Terminal"),
-            Some("Settings"),
-            Some("Task Manager"),
+        enum Choice {
+            Open(String),
+            Settings,
+            Leave,
+            SignOut,
+        }
+        let open =
+            |text: &str, target: &str| Some((text.to_string(), Choice::Open(target.to_string())));
+        let files = process::explorer_path();
+        let rows = vec![
+            open("Files", &files.to_string_lossy()),
+            open("Terminal", "wt.exe"),
+            open("Task Manager", "taskmgr.exe"),
             None,
-            Some(end),
-            Some("Sign out"),
+            open("Windows settings", "ms-settings:"),
+            Some(("Crate settings".into(), Choice::Settings)),
+            None,
+            Some((end.into(), Choice::Leave)),
+            Some(("Sign out".into(), Choice::SignOut)),
         ];
-        // Opening things can block on disk and COM, so never do it here.
-        let open = |target: String| detached(move || shell::open(&target));
-        match window.popup_menu(&items) {
-            Some(0) => open(process::explorer_path().to_string_lossy().into_owned()),
-            Some(1) => open("wt.exe".into()),
-            Some(2) => open("ms-settings:".into()),
-            Some(3) => open("taskmgr.exe".into()),
-            Some(5) => {
+        match window.choose(rows) {
+            // Opening things can block on disk and COM, so never do it here.
+            Some(Choice::Open(target)) => detached(move || shell::open(&target)),
+            Some(Choice::Settings) => detached(|| process::open_settings("appearance")),
+            Some(Choice::Leave) => {
                 // Without a watchdog there is nobody to tell, so just leave.
                 if !Event::signal_existing(STOP_EVENT) {
                     window::quit();
                 }
             }
-            Some(6) => {
+            Some(Choice::SignOut) => {
                 if let Err(e) = power::sign_out() {
                     self.app.log(&format!("sign out failed: {e}"));
                 }
             }
-            _ => {}
+            None => {}
         }
     }
 
@@ -368,6 +468,7 @@ impl Bar {
             File(String),
             New,
             Pin,
+            EndTask,
             Close,
         }
         let Some(group) = self.app.groups.borrow().get(i).cloned() else {
@@ -391,23 +492,118 @@ impl Bar {
             "Pin to taskbar"
         };
         rows.push(Some((pin.into(), Choice::Pin)));
-        match group.windows.len() {
-            0 => {}
-            1 => rows.push(Some(("Close window".into(), Choice::Close))),
-            _ => rows.push(Some(("Close all windows".into(), Choice::Close))),
+        if !group.windows.is_empty() {
+            let close = match group.windows.len() {
+                1 => "Close window",
+                _ => "Close all windows",
+            };
+            rows.push(None);
+            rows.push(Some(("End task".into(), Choice::EndTask)));
+            rows.push(Some((close.into(), Choice::Close)));
         }
-        let labels: Vec<Option<&str>> = rows
-            .iter()
-            .map(|r| r.as_ref().map(|(text, _)| text.as_str()))
-            .collect();
-        let chosen = window.popup_menu(&labels);
-        match chosen.and_then(|i| rows.swap_remove(i)) {
-            Some((_, Choice::File(file))) => self.app.launch(&group.key, vec![file]),
-            Some((_, Choice::New)) => self.app.launch(&group.key, Vec::new()),
-            Some((_, Choice::Pin)) => self.app.set_pinned(&group.key, !group.pinned),
-            Some((_, Choice::Close)) => group.windows.iter().for_each(|w| w.close()),
+        match window.choose(rows) {
+            Some(Choice::File(file)) => self.app.launch(&group.key, vec![file]),
+            Some(Choice::New) => self.app.launch(&group.key, Vec::new()),
+            Some(Choice::Pin) => self.app.set_pinned(&group.key, !group.pinned),
+            Some(Choice::EndTask) => self.app.end_task(&group),
+            Some(Choice::Close) => group.windows.iter().for_each(|w| w.close()),
             None => {}
         }
+    }
+
+    /// The menu for everything on the bar that is not an app or a tray icon.
+    fn bar_menu(&self, window: &Window, hit: Option<Hit>) {
+        enum Choice {
+            Open(&'static str),
+            Settings(&'static str),
+            DoNotDisturb,
+        }
+        self.hide_preview();
+        let open = |text: &str, target| Some((text.to_string(), Choice::Open(target)));
+        let settings = |text: &str, page| Some((text.to_string(), Choice::Settings(page)));
+        let rows = match hit {
+            Some(Hit::Clock) => {
+                let quiet = self.app.notifications.borrow().do_not_disturb;
+                let quiet = if quiet {
+                    "Turn off do not disturb"
+                } else {
+                    "Turn on do not disturb"
+                };
+                vec![
+                    settings("Crate settings", "appearance"),
+                    None,
+                    open("Adjust date and time", "ms-settings:dateandtime"),
+                    Some((quiet.to_string(), Choice::DoNotDisturb)),
+                ]
+            }
+            Some(Hit::Wifi) => vec![open("Network settings", "ms-settings:network")],
+            Some(Hit::Volume) => vec![open("Sound settings", "ms-settings:sound")],
+            _ => vec![
+                open("Task Manager", "taskmgr.exe"),
+                None,
+                settings("Taskbar settings", "taskbar"),
+            ],
+        };
+        match window.choose(rows) {
+            Some(Choice::Open(target)) => detached(move || shell::open(target)),
+            Some(Choice::Settings(page)) => detached(move || process::open_settings(page)),
+            Some(Choice::DoNotDisturb) => self.app.toggle_do_not_disturb(),
+            None => {}
+        }
+    }
+
+    /// Take the tip away, and tell the tray icon that had it.
+    fn stop_tip(&self, window: &Window) {
+        window.stop_timer(TIMER_TIP);
+        self.app.hide_tip();
+        if let Some(icon) = self.resting.take() {
+            self.app.hover_tray(&icon, false);
+        }
+    }
+
+    /// The mouse has rested on something for a moment.
+    fn show_tip(&self, window: &Window) {
+        let layout = self.layout(window);
+        let (text, area) = match self.hover.get() {
+            Some(Hit::Tray(i)) => {
+                let icons = self.app.tray_icons(Area::Visible);
+                if let (Some(icon), Some(slot)) = (icons.get(i), layout.tray.get(i)) {
+                    self.resting.replace(Some(icon.icon.clone()));
+                    let anchor = window.rect_to_screen(*slot);
+                    self.app.rest_on_tray(&icon.icon, anchor, self.monitor);
+                }
+                return;
+            }
+            // Apps with windows show those instead.
+            Some(Hit::App(i)) => {
+                let groups = self.app.groups.borrow();
+                let group = groups.get(i).filter(|g| g.windows.is_empty());
+                match (group, layout.apps.get(i)) {
+                    (Some(group), Some(slot)) => (self.app.app(&group.key).name, *slot),
+                    _ => return,
+                }
+            }
+            Some(Hit::Wifi) => {
+                let wifi = self.app.wifi.borrow();
+                let text = wifi
+                    .connected()
+                    .map_or("Not connected".into(), |n| n.name());
+                (text, layout.wifi)
+            }
+            Some(Hit::Volume) => {
+                let audio = self.app.audio.borrow();
+                let text = match audio.volume {
+                    None => "No sound output".into(),
+                    Some(_) if audio.muted => "Muted".into(),
+                    Some(level) => format!("Volume: {level}%"),
+                };
+                (text, layout.volume)
+            }
+            Some(Hit::Overflow) => ("Hidden icons".into(), layout.overflow),
+            _ => return,
+        };
+        self.app
+            .tip(&text, window.rect_to_screen(area), self.monitor);
     }
 
     fn hovered(&self, window: &Window, hit: Option<Hit>) {
@@ -415,6 +611,10 @@ impl Bar {
             return;
         }
         window.redraw();
+        self.stop_tip(window);
+        if hit.is_some() {
+            window.start_timer(TIMER_TIP, TIP_MS, 0);
+        }
         window.stop_timer(TIMER_PREVIEW);
         let Some(preview) = self.app.preview.get() else {
             return;
@@ -436,17 +636,25 @@ impl Bar {
             let started = !d.moving && away;
             d.moving |= started;
             d.at = (x, y);
-            (started, matches!(d.hit, Hit::Tray(_)))
+            (started, matches!(d.hit, Hit::Tray(_)).then_some(d.hit))
         };
         if started {
             window.stop_timer(TIMER_PREVIEW);
             self.hide_preview();
-            if tray {
+            self.stop_tip(window);
+            if tray.is_some() {
                 // Somewhere to drop icons that should be hidden.
-                let area = self.on_screen(window, self.layout(window).overflow);
+                let area = window.rect_to_screen(self.layout(window).overflow);
                 if let Some(flyout) = self.app.flyout.get() {
                     flyout.show_for_drag(area, self.monitor);
                 }
+            }
+        }
+        let moving = self.drag.borrow().as_ref().is_some_and(|d| d.moving);
+        if let Some(Hit::Tray(i)) = tray.filter(|_| moving) {
+            if let Some(icon) = self.app.tray_icons(Area::Visible).get(i) {
+                self.app
+                    .drag_tray(icon, window.to_screen(x, y), self.monitor.dpi);
             }
         }
         window.redraw();
@@ -460,32 +668,19 @@ impl Bar {
         }
         match drag.hit {
             Hit::App(from) => {
-                let to = self.layout(window).app_position(x);
+                let to = self.layout(window).app_position(x, y);
                 self.app.reorder(from, to);
             }
             Hit::Tray(from) => {
                 let icons = self.app.tray_icons(Area::Visible);
-                if let Some(icon) = icons.get(from) {
-                    self.drop_tray_icon(window, &icon.id, window.to_screen(x, y));
+                let target = self.app.stop_tray_drag();
+                if let (Some(icon), Some((area, before))) = (icons.get(from), target) {
+                    self.app.place_tray_icon(&icon.id, area, before.as_deref());
                 }
             }
             _ => {}
         }
         window.redraw();
-    }
-
-    /// Put a tray icon down at a point on the screen.
-    fn drop_tray_icon(&self, window: &Window, id: &str, (sx, sy): (i32, i32)) {
-        let flyout = self.app.flyout.get();
-        if let Some(before) = flyout.and_then(|f| f.overflow_position(sx, sy)) {
-            self.app
-                .place_tray_icon(id, Area::Overflow, before.as_deref());
-        } else if window.area().contains(sx, sy) {
-            let (x, _) = window.to_client(sx, sy);
-            let before = tray_position(&self.app, &self.layout(window), x);
-            self.app
-                .place_tray_icon(id, Area::Visible, before.as_deref());
-        }
     }
 
     fn hovered_app(&self) -> Option<usize> {
@@ -529,6 +724,7 @@ impl Handler for Bar {
             Message::LeftUp { x, y } => self.finish_drag(window, x, y),
             Message::CaptureLost => {
                 if self.drag.take().is_some_and(|d| d.moving) {
+                    self.app.stop_tray_drag();
                     window.redraw();
                 }
             }
@@ -543,8 +739,11 @@ impl Handler for Bar {
             Message::RightUp { x, y } => match self.layout(window).hit(x, y) {
                 Some(Hit::Start) => self.start_menu(window),
                 Some(Hit::App(i)) => self.app_menu(window, i),
-                Some(Hit::Tray(i)) => self.click_tray(i, Click::Right),
-                _ => {}
+                Some(Hit::Tray(i)) => {
+                    self.stop_tip(window);
+                    self.click_tray(i, Click::Right);
+                }
+                hit => self.bar_menu(window, hit),
             },
             Message::Wheel { delta, x, y } => {
                 if self.layout(window).hit(x, y) == Some(Hit::Volume) {
@@ -556,6 +755,10 @@ impl Handler for Bar {
                 if let Some(i) = self.hovered_app() {
                     self.show_preview(window, i);
                 }
+            }
+            Message::Timer(TIMER_TIP) => {
+                window.stop_timer(TIMER_TIP);
+                self.show_tip(window);
             }
             Message::Timer(TIMER_SPRING) => {
                 window.stop_timer(TIMER_SPRING);
@@ -594,6 +797,10 @@ fn is_program(file: &str) -> bool {
 impl DropTarget for BarDrop {
     fn over(&self, x: i32, y: i32, files: &[String], _: Option<Effect>) -> Effect {
         let hit = self.bar.layout(&self.window).hit(x, y);
+        let pinning = hit.is_none() && files.iter().any(|f| is_program(f));
+        if self.bar.pinning.replace(pinning) != pinning {
+            self.window.redraw();
+        }
         if self.bar.hover.replace(hit) != hit {
             self.window.redraw();
             self.window.stop_timer(TIMER_SPRING);
@@ -603,7 +810,7 @@ impl DropTarget for BarDrop {
         }
         match hit {
             Some(Hit::App(_)) => Effect::Open,
-            None if files.iter().any(|f| is_program(f)) => Effect::Open,
+            None if pinning => Effect::Open,
             _ => Effect::None,
         }
     }
@@ -611,11 +818,14 @@ impl DropTarget for BarDrop {
     fn left(&self) {
         self.window.stop_timer(TIMER_SPRING);
         self.bar.hover.set(None);
+        self.bar.pinning.set(false);
         self.window.redraw();
     }
 
     fn dropped(&self, x: i32, y: i32, files: Vec<String>, _: Effect) {
         let app = &self.bar.app;
+        self.bar.pinning.set(false);
+        self.window.redraw();
         match self.bar.layout(&self.window).hit(x, y) {
             Some(Hit::App(i)) => {
                 let key = app.groups.borrow().get(i).map(|g| g.key.clone());

@@ -1,17 +1,20 @@
 //! Locking, sleeping, restarting and shutting down.
 
-use windows::core::w;
-use windows::Win32::Foundation::{HANDLE, LUID};
+use windows::core::{w, PCWSTR};
+use windows::Win32::Foundation::{HANDLE, LUID, WIN32_ERROR};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
 };
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::{
-    ExitWindowsEx, LockWorkStation, EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT, EXIT_WINDOWS_FLAGS,
-    SHTDN_REASON_FLAG_PLANNED,
+    ExitWindowsEx, InitiateShutdownW, LockWorkStation, EWX_LOGOFF, EWX_POWEROFF, EWX_REBOOT,
+    EXIT_WINDOWS_FLAGS, SHTDN_REASON_FLAG_PLANNED, SHUTDOWN_FLAGS, SHUTDOWN_INSTALL_UPDATES,
+    SHUTDOWN_POWEROFF, SHUTDOWN_RESTART,
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+use windows::Win32::System::UpdateAgent::{ISystemInformation, SystemInformation};
 
 use crate::sync::Handle;
 use crate::Result;
@@ -40,6 +43,42 @@ pub fn restart() -> Result<()> {
 
 pub fn shut_down() -> Result<()> {
     end(EWX_POWEROFF)
+}
+
+/// Whether Windows Update has something to finish at the next restart. Can take
+/// a while, so keep it off user interface threads. Needs COM.
+pub fn updates_waiting() -> Result<bool> {
+    // SAFETY: COM is ready on this thread, and the interface is the documented
+    // one for this class.
+    unsafe {
+        let info: ISystemInformation =
+            CoCreateInstance(&SystemInformation, None, CLSCTX_INPROC_SERVER)?;
+        Ok(info.RebootRequired()?.as_bool())
+    }
+}
+
+pub fn update_and_shut_down() -> Result<()> {
+    update_and(SHUTDOWN_POWEROFF)
+}
+
+pub fn update_and_restart() -> Result<()> {
+    update_and(SHUTDOWN_RESTART)
+}
+
+fn update_and(then: SHUTDOWN_FLAGS) -> Result<()> {
+    allow_shutdown()?;
+    // SAFETY: null names mean this computer and no message. Without a force
+    // flag, apps can still object.
+    let status = unsafe {
+        InitiateShutdownW(
+            PCWSTR::null(),
+            PCWSTR::null(),
+            0,
+            then | SHUTDOWN_INSTALL_UPDATES,
+            SHTDN_REASON_FLAG_PLANNED,
+        )
+    };
+    WIN32_ERROR(status).ok()
 }
 
 fn end(how: EXIT_WINDOWS_FLAGS) -> Result<()> {

@@ -137,6 +137,35 @@ impl AppWindow {
         }
     }
 
+    /// End the program behind this window, like End task in Windows. Anything
+    /// it has not saved is lost.
+    pub fn end_task(self) -> Result<()> {
+        let mut pid = self.process();
+        let name = crate::process::image_path(pid)
+            .and_then(|p| Some(p.file_name()?.to_string_lossy().to_ascii_lowercase()))
+            .unwrap_or_default();
+        if name == "explorer.exe" {
+            // This may be the desktop as well, so only close the window.
+            self.close();
+            return Ok(());
+        }
+        if name == "applicationframehost.exe" {
+            // One process draws the frame around every Store app. The app
+            // itself owns the window inside the frame.
+            // SAFETY: the class name is a static string.
+            let inside = unsafe {
+                FindWindowExW(
+                    Some(self.hwnd()),
+                    None,
+                    windows::core::w!("Windows.UI.Core.CoreWindow"),
+                    PCWSTR::null(),
+                )
+            }?;
+            pid = AppWindow(inside.0 as isize).process();
+        }
+        crate::process::end(pid)
+    }
+
     /// Ask the window to close, as its own close button would.
     pub fn close(self) {
         // SAFETY: a posted message with no pointers.
@@ -246,6 +275,15 @@ pub fn send_tray_click(owner: u32, callback: u32, messages: &[(usize, isize)]) {
         for (w, l) in messages {
             let _ = PostMessageW(Some(hwnd), callback, WPARAM(*w), LPARAM(*l));
         }
+    }
+}
+
+/// Tell a tray icon's owner about the mouse, without letting it take the focus.
+pub fn send_tray_hover(owner: u32, callback: u32, messages: &[(usize, isize)]) {
+    let hwnd = HWND(owner as i32 as isize as *mut _);
+    for (w, l) in messages {
+        // SAFETY: posted messages carry no pointers.
+        let _ = unsafe { PostMessageW(Some(hwnd), callback, WPARAM(*w), LPARAM(*l)) };
     }
 }
 

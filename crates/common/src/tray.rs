@@ -18,6 +18,7 @@ const NIF_TIP: u32 = 0x04;
 const NIF_STATE: u32 = 0x08;
 const NIF_INFO: u32 = 0x10;
 const NIF_GUID: u32 = 0x20;
+const NIF_SHOWTIP: u32 = 0x80;
 const NIS_HIDDEN: u32 = 0x01;
 
 // Byte offsets into the NOTIFYICONDATAW part of the payload.
@@ -61,6 +62,8 @@ pub struct TrayMessage {
     pub callback: Option<u32>,
     pub icon: Option<u32>,
     pub tip: Option<String>,
+    /// The app wants the ordinary tip as well as its own pop-up.
+    pub show_tip: bool,
     pub hidden: Option<bool>,
     /// The title and text of a balloon, which Crate shows as a notification.
     pub balloon: Option<(String, String)>,
@@ -165,6 +168,7 @@ pub fn parse(payload: &[u8]) -> Option<TrayMessage> {
             .flatten(),
         icon: has(NIF_ICON).then(|| u32_at(data, OFF_ICON)).flatten(),
         tip,
+        show_tip: has(NIF_SHOWTIP),
         hidden,
         balloon,
         version: u32_at(data, OFF_VERSION)?,
@@ -179,6 +183,7 @@ pub struct TrayIcon {
     pub callback: u32,
     pub icon: u32,
     pub tip: String,
+    pub show_tip: bool,
     pub hidden: bool,
     pub version: u32,
 }
@@ -202,6 +207,7 @@ impl TrayModel {
                     callback: m.callback.unwrap_or(0),
                     icon: m.icon.unwrap_or(0),
                     tip: m.tip.unwrap_or_default(),
+                    show_tip: m.show_tip,
                     hidden: m.hidden.unwrap_or(false),
                     version: 0,
                 });
@@ -217,6 +223,7 @@ impl TrayModel {
                 }
                 if let Some(v) = m.tip {
                     icon.tip = v;
+                    icon.show_tip = m.show_tip;
                 }
                 if let Some(v) = m.hidden {
                     icon.hidden = v;
@@ -252,6 +259,14 @@ impl TrayModel {
     }
 }
 
+impl TrayIcon {
+    /// Apps that asked for version 4 draw their own pop-up, unless they say
+    /// that they want the ordinary tip too.
+    pub fn own_popup(&self) -> bool {
+        self.version >= 4 && !self.show_tip
+    }
+}
+
 /// What the user did to an icon.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Click {
@@ -284,9 +299,28 @@ pub fn click_messages(icon: &TrayIcon, click: Click, x: i32, y: i32) -> Vec<(usi
             Click::Double => {}
         }
     }
+    encode(icon, &events, x, y)
+}
+
+/// The messages for the mouse resting on an icon, or leaving it again.
+pub fn hover_messages(icon: &TrayIcon, over: bool, x: i32, y: i32) -> Vec<(usize, isize)> {
+    const WM_MOUSEMOVE: u32 = 0x0200;
+    const NIN_POPUPOPEN: u32 = 0x0406;
+    const NIN_POPUPCLOSE: u32 = 0x0407;
+    let events: &[u32] = match (icon.version >= 4, over) {
+        (true, true) => &[WM_MOUSEMOVE, NIN_POPUPOPEN],
+        (true, false) => &[NIN_POPUPCLOSE],
+        // Older apps refresh their tip when the mouse moves.
+        (false, true) => &[WM_MOUSEMOVE],
+        (false, false) => &[],
+    };
+    encode(icon, events, x, y)
+}
+
+fn encode(icon: &TrayIcon, events: &[u32], x: i32, y: i32) -> Vec<(usize, isize)> {
     events
-        .into_iter()
-        .map(|event| {
+        .iter()
+        .map(|&event| {
             if icon.version >= 4 {
                 let at = (x as u16 as usize) | ((y as u16 as usize) << 16);
                 (at, ((event & 0xffff) | (icon.id << 16)) as i32 as isize)
@@ -489,6 +523,22 @@ mod tests {
         icon.version = 4;
         let m = click_messages(&icon, Click::Right, -1, 2);
         assert_eq!(m.last(), Some(&(0x0002_ffff, 0x0007_007b)));
+    }
+
+    #[test]
+    fn resting_on_an_icon_uses_its_own_popup_or_the_tip() {
+        let mut t = TrayModel::default();
+        t.apply(parse(&payload(0, 1, 7, ALL, "a")).unwrap());
+        let mut icon = t.visible().next().unwrap().clone();
+        assert!(!icon.own_popup());
+        assert_eq!(hover_messages(&icon, true, 1, 2), [(7, 0x200)]);
+        assert!(hover_messages(&icon, false, 1, 2).is_empty());
+        icon.version = 4;
+        assert!(icon.own_popup());
+        let open = hover_messages(&icon, true, 1, 2);
+        assert_eq!(open.last(), Some(&(0x0002_0001, 0x0007_0406)));
+        t.apply(parse(&payload(1, 1, 7, NIF_TIP | NIF_SHOWTIP, "b")).unwrap());
+        assert!(t.visible().next().unwrap().show_tip);
     }
 
     #[test]

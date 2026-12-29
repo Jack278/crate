@@ -17,7 +17,10 @@ pub enum Command {
     SignOut,
     Restart,
     ShutDown,
+    UpdateAndRestart,
+    UpdateAndShutDown,
     TaskManager,
+    CrateSettings,
     LeaveCrate,
 }
 
@@ -26,7 +29,12 @@ impl Command {
     pub fn needs_confirming(self) -> bool {
         matches!(
             self,
-            Command::SignOut | Command::Restart | Command::ShutDown | Command::LeaveCrate
+            Command::SignOut
+                | Command::Restart
+                | Command::ShutDown
+                | Command::UpdateAndRestart
+                | Command::UpdateAndShutDown
+                | Command::LeaveCrate
         )
     }
 }
@@ -37,7 +45,10 @@ const COMMANDS: &[(&str, Command)] = &[
     ("Sign out", Command::SignOut),
     ("Restart", Command::Restart),
     ("Shut down", Command::ShutDown),
+    ("Update and restart", Command::UpdateAndRestart),
+    ("Update and shut down", Command::UpdateAndShutDown),
     ("Task Manager", Command::TaskManager),
+    ("Crate settings", Command::CrateSettings),
     ("Switch back to Explorer", Command::LeaveCrate),
 ];
 
@@ -62,8 +73,9 @@ pub struct Item {
     score: i32,
 }
 
-/// Everything except files.
-pub fn instant(query: &str, apps: &[App]) -> Vec<Item> {
+/// Everything except files. `updates` says whether Windows has updates that
+/// are waiting for a restart.
+pub fn instant(query: &str, apps: &[App], updates: bool) -> Vec<Item> {
     let mut items = Vec::new();
     if let Some(answer) = calc::evaluate(query) {
         items.push(Item {
@@ -102,6 +114,13 @@ pub fn instant(query: &str, apps: &[App]) -> Vec<Item> {
         }
     }
     for (title, command) in COMMANDS {
+        let update = matches!(
+            command,
+            Command::UpdateAndRestart | Command::UpdateAndShutDown
+        );
+        if update && !updates {
+            continue;
+        }
         if let Some(score) = score_title(title, query) {
             items.push(Item {
                 title: title.to_string(),
@@ -168,33 +187,47 @@ mod tests {
 
     #[test]
     fn apps_beat_files_and_sums_beat_everything() {
-        let items = with_files(instant("note", &apps()), vec![file(r"C:\u\note.txt", 850)]);
+        let items = with_files(
+            instant("note", &apps(), false),
+            vec![file(r"C:\u\note.txt", 850)],
+        );
         assert_eq!(items[0].title, "Notepad");
         assert_eq!(items[1].title, "note.txt");
         assert_eq!(items[1].detail, r"C:\u");
-        assert_eq!(instant("2+2", &apps())[0].title, "= 4");
+        assert_eq!(instant("2+2", &apps(), false)[0].title, "= 4");
     }
 
     #[test]
     fn a_settings_page_beats_a_folder_of_the_same_name() {
         let exact = score_title("Bluetooth", "bluetooth").unwrap();
         let folder = file(r"C:\Kits\Bluetooth", exact);
-        let items = with_files(instant("bluetooth", &apps()), vec![folder]);
+        let items = with_files(instant("bluetooth", &apps(), false), vec![folder]);
         assert_eq!(items[0].title, "Bluetooth settings");
     }
 
     #[test]
     fn a_short_search_does_not_put_restart_first() {
-        assert_eq!(instant("res", &apps())[0].title, "Resource Monitor");
+        assert_eq!(instant("res", &apps(), false)[0].title, "Resource Monitor");
         assert!(matches!(
-            instant("restart", &apps())[0].action,
+            instant("restart", &apps(), false)[0].action,
             Action::Run(Command::Restart)
         ));
     }
 
     #[test]
+    fn updating_is_offered_only_when_updates_wait() {
+        let first = |updates| {
+            instant("update and shut down", &[], updates)
+                .into_iter()
+                .next()
+        };
+        assert!(first(false).is_none_or(|i| i.title != "Update and shut down"));
+        assert_eq!(first(true).unwrap().title, "Update and shut down");
+    }
+
+    #[test]
     fn the_list_is_capped() {
         let files = (0..50).map(|i| file(&format!(r"C:\e{i}"), 500)).collect();
-        assert_eq!(with_files(instant("e", &apps()), files).len(), MOST);
+        assert_eq!(with_files(instant("e", &apps(), false), files).len(), MOST);
     }
 }

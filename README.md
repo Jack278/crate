@@ -30,6 +30,7 @@ Crate replaces the Windows 11 Explorer shell: the taskbar, tray, Start and searc
 - [Why Crate?](#why-crate)
 - [What works today](#what-works-today)
 - [Setup](#setup)
+- [Make it yours](#make-it-yours)
 - [Recovery](#recovery)
 - [How it fits together](#how-it-fits-together)
 - [Performance targets](#performance-targets)
@@ -50,18 +51,19 @@ Crate replaces the Windows 11 Explorer shell: the taskbar, tray, Start and searc
 | Area | Status |
 | --- | --- |
 | Watchdog, crash recovery, recovery hotkey, startup apps | ✅ |
-| Start and search: apps, files, settings, commands, sums, pins | ✅ |
+| Start and search: apps, files, settings, commands, sums, pins, folders, power menu | ✅ |
 | File name index with live updates | ✅ |
-| Taskbar: grouping, live previews, menus, pins, reordering | ✅ |
-| Tray icons, hidden icons, balloons | ✅ |
+| Taskbar: grouping, live previews, menus, End task, pins, reordering, any screen edge | ✅ |
+| Tray icons with their own menus and windows, hidden icons, balloons | ✅ |
 | Notifications from other apps, history, do not disturb | ✅ |
 | Desktop: wallpaper, icons, selection, rename, drag to move | ✅ |
+| Settings window: colours, positions, sizes, what search shows | ✅ |
 | Volume and Wi-Fi panels | 🚧 Written, never tried with real sound or Wi-Fi hardware |
 | Several monitors, mixed scaling, docking | 🚧 Written, never tried with more than one monitor |
 | Settings app, Calculator and other Store-only apps | ❌ Windows refuses to start them without Explorer |
 | File manager | ➖ Not started. File Explorer windows still open |
 
-✅ means it was used by a script on real Windows 11. Dragging pins, tray icons and files between apps has only been tried by hand under [Wine](https://www.winehq.org/), or not at all. The [test notes](docs/TESTING.md) list every gap.
+✅ means it was used by a script on real Windows 11. The [test notes](docs/TESTING.md) list every gap.
 
 ## Setup
 
@@ -148,6 +150,21 @@ The programs are in `target\release`, and in `%LOCALAPPDATA%\Programs\Crate` onc
 | `crate-probe index WORDS` | Times file searches |
 | `crate-probe budget` | Measures idle CPU and memory |
 
+## Make it yours
+
+Right-click the clock and choose **Crate settings**.
+
+| Page | What you can change |
+| --- | --- |
+| Appearance | Light, dark or the same as Windows, and one of eight accent colours |
+| Taskbar | Bottom, top, left or right of the screen, where the icons sit, and its size |
+| Start and search | Nine places for Start to open, names under icons, and whether search finds files and folders |
+| System | Links to the Windows pages for time, sound, network, apps and updates, and a reset |
+
+Changes apply at once. In Start, drag one app onto another to make a folder, then type its name.
+
+If programs are missing from the tray, check that Crate has replaced Explorer. In `--alongside` mode their icons stay on Explorer's taskbar.
+
 ## Recovery
 
 Try these in order if something goes wrong:
@@ -178,6 +195,7 @@ Each program has its own name and icon in Task Manager:
 | <img src="./images/icons/taskbar.ico" alt="" width="24"> | Crate Taskbar | `crate-taskbar` | Taskbar, tray and notifications |
 | <img src="./images/icons/launcher.ico" alt="" width="24"> | Crate Start and Search | `crate-launcher` | Start and search |
 | <img src="./images/icons/desktop.ico" alt="" width="24"> | Crate Desktop | `crate-desktop` | Wallpaper and icons |
+| <img src="./images/icons/settings.ico" alt="" width="24"> | Crate Settings | `crate-settings` | The settings window. Runs only while it is open |
 | <img src="./images/icons/indexer.ico" alt="" width="24"> | Crate File Index | `crate-indexer` | Optional file index service |
 | <img src="./images/icons/setup.ico" alt="" width="24"> | Crate Setup | `crate-setup` | Installs and removes Crate |
 | <img src="./images/icons/probe.ico" alt="" width="24"> | Crate Probe | `crate-probe` | Checks and measurements |

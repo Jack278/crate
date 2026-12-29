@@ -85,6 +85,15 @@ $icons = [ordered]@{
             Add-Box $g $white 96 $y 112 28 8
         }
     } }
+    # Three sliders.
+    settings = @{ Tile = "#14b8a6", "#0f766e"; Draw = {
+        param($g)
+        foreach ($slider in @(72, 160), @(128, 92), @(184, 146)) {
+            $y, $x = $slider
+            $g.DrawLine((New-Pen "White" 16), 54, $y, 202, $y)
+            $g.FillEllipse($white, ($x - 21), ($y - 21), 42, 42)
+        }
+    } }
     # An arrow into a tray.
     setup    = @{ Tile = "#f97316", "#c2410c"; Draw = {
         param($g)

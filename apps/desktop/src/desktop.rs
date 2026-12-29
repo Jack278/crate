@@ -10,6 +10,7 @@ use crate_common::edit::{Move, TextField};
 use crate_common::grid::{from_line, to_line, Cell as Slot, Grid};
 use crate_common::layout::{scale, Rect};
 use crate_common::log::Log;
+use crate_common::names::SETTINGS_MESSAGE;
 use crate_common::store::Store;
 use crate_win::com::Com;
 use crate_win::dragdrop::{self, DropTarget, Effect};
@@ -132,6 +133,12 @@ struct Desktop {
     renaming: RefCell<Option<(usize, TextField)>>,
     /// Where our own drag started. Set while files are being dragged out.
     dragging: Cell<Option<(i32, i32)>>,
+    /// Where the dragged icons would land.
+    landing: RefCell<Vec<Slot>>,
+    /// How far the first icon is from the corner of the main monitor. Not zero
+    /// when the taskbar is at the top or on the left.
+    origin: Cell<(i32, i32)>,
+    settings_message: u32,
     /// The folder icon that a drag is over.
     target: Cell<Option<usize>>,
     screens: RefCell<Vec<Screen>>,
@@ -188,6 +195,9 @@ fn run(log: Log) -> Result<()> {
         band: RefCell::default(),
         renaming: RefCell::default(),
         dragging: Cell::new(None),
+        landing: RefCell::default(),
+        origin: Cell::new((0, 0)),
+        settings_message: window::registered_message(SETTINGS_MESSAGE),
         target: Cell::new(None),
         screens: RefCell::default(),
         control: *control,
@@ -197,6 +207,7 @@ fn run(log: Log) -> Result<()> {
         log,
     });
     let _ = handler.0.set(desktop.clone());
+    desktop.reload_theme();
     desktop.rebuild();
     let _ = desktop.jobs.send(Job::List);
     for folder in files::desktop_folders() {
@@ -268,6 +279,12 @@ impl Desktop {
         self.arrange();
     }
 
+    fn reload_theme(&self) {
+        let theme = Theme::current();
+        self.theme.set(theme);
+        window::dark_menus(theme.dark);
+    }
+
     fn load_wallpaper(&self) {
         let wallpaper = Wallpaper::current();
         // One picture serves every monitor, at the size of the largest.
@@ -300,23 +317,28 @@ impl Desktop {
         screens.iter().map(|s| s.monitor).find(|m| m.primary)
     }
 
-    fn grid(m: &Monitor) -> Grid {
-        let px = |v| scale(v, m.dpi);
+    fn work(m: &Monitor) -> Rect {
         // Read again rather than kept: the taskbar changes it after we start.
-        let work = monitor::all()
+        monitor::all()
             .into_iter()
             .find(|n| n.area == m.area)
-            .map_or(m.work, |n| n.work);
+            .map_or(m.work, |n| n.work)
+    }
+
+    fn grid(m: &Monitor) -> Grid {
+        let px = |v| scale(v, m.dpi);
+        let work = Self::work(m);
         Grid::new(
             (work.width() - 2 * px(MARGIN)) / px(CELL_WIDTH),
             (work.height() - 2 * px(MARGIN)) / px(CELL_HEIGHT),
         )
     }
 
-    fn cell_area(m: &Monitor, (column, row): Slot) -> Rect {
+    fn cell_area(&self, m: &Monitor, (column, row): Slot) -> Rect {
         let px = |v| scale(v, m.dpi);
-        let left = px(MARGIN) + px(CELL_WIDTH) * i32::from(column);
-        let top = px(MARGIN) + px(CELL_HEIGHT) * i32::from(row);
+        let origin = self.origin.get();
+        let left = origin.0 + px(MARGIN) + px(CELL_WIDTH) * i32::from(column);
+        let top = origin.1 + px(MARGIN) + px(CELL_HEIGHT) * i32::from(row);
         Rect {
             left,
             top,
@@ -334,6 +356,9 @@ impl Desktop {
             .iter()
             .map(|i| i.entry.name.clone())
             .collect();
+        let work = Self::work(&m);
+        self.origin
+            .set((work.left - m.area.left, work.top - m.area.top));
         let slots = Self::grid(&m).arrange(&names, &self.saved.borrow());
         self.slots.replace(slots);
         self.redraw();
@@ -404,7 +429,7 @@ impl Desktop {
         self.slots
             .borrow()
             .iter()
-            .rposition(|s| Self::cell_area(m, *s).inset(scale(4, m.dpi)).contains(x, y))
+            .rposition(|s| self.cell_area(m, *s).inset(scale(4, m.dpi)).contains(x, y))
     }
 
     fn paths(&self, which: impl Iterator<Item = usize>) -> Vec<String> {
@@ -558,7 +583,7 @@ impl Desktop {
             let mut selected = band.keep.clone();
             if m.primary {
                 for (i, slot) in self.slots.borrow().iter().enumerate() {
-                    let c = Self::cell_area(m, *slot).inset(scale(12, m.dpi));
+                    let c = self.cell_area(m, *slot).inset(scale(12, m.dpi));
                     let apart = c.right < area.left
                         || c.left > area.right
                         || c.bottom < area.top
@@ -696,11 +721,16 @@ impl Desktop {
             c.image(picture, area, 1.0);
         }
         if m.primary {
+            for slot in self.landing.borrow().iter() {
+                let cell = self.cell_area(m, *slot).inset(px(3));
+                c.fill(cell, px(6) as f32, theme.accent.fade(0.25));
+                c.outline(cell, px(6) as f32, px(2) as f32, theme.accent);
+            }
             let (items, slots) = (self.items.borrow(), self.slots.borrow());
             let selected = self.selected.borrow();
             let renaming = self.renaming.borrow();
             for (i, (item, slot)) in items.iter().zip(slots.iter()).enumerate() {
-                let cell = Self::cell_area(m, *slot).inset(px(3));
+                let cell = self.cell_area(m, *slot).inset(px(3));
                 if self.target.get() == Some(i) {
                     c.fill(cell, px(4) as f32, theme.accent.fade(0.45));
                 } else if selected.contains(&i) {
@@ -902,8 +932,12 @@ impl Handler for Control {
                 window.start_timer(TIMER_REBUILD, 100, 0);
                 return None;
             }
+            Message::Other { id, .. } if id == d.settings_message => {
+                d.reload_theme();
+                d.redraw();
+            }
             Message::SettingChange => {
-                d.theme.set(Theme::current());
+                d.reload_theme();
                 if Wallpaper::current() != *d.wallpaper.borrow() {
                     d.load_wallpaper();
                 }
@@ -935,6 +969,58 @@ fn usual_effect(files: &[String], to: &str) -> Effect {
 }
 
 impl DesktopDrop {
+    /// The free cells that whatever is being dragged would end up in.
+    fn landing(&self, x: i32, y: i32) -> Vec<Slot> {
+        let d = &self.desktop;
+        if !self.monitor.primary {
+            return Vec::new();
+        }
+        match d.dragging.get() {
+            Some(start) => {
+                let mut slots = d.slots.borrow().clone();
+                self.move_selected(&mut slots, start, (x, y));
+                let selected = d.selected.borrow();
+                selected
+                    .iter()
+                    .filter_map(|&i| slots.get(i).copied())
+                    .collect()
+            }
+            None => vec![self.cell_at(x, y)],
+        }
+    }
+
+    fn move_selected(&self, slots: &mut [Slot], from: (i32, i32), to: (i32, i32)) {
+        let px = |v| scale(v, self.monitor.dpi);
+        let cells = |by: i32, size: i32| (f64::from(by) / f64::from(size)).round() as i32;
+        let selected: Vec<usize> = self.desktop.selected.borrow().iter().copied().collect();
+        Desktop::grid(&self.monitor).move_by(
+            slots,
+            &selected,
+            cells(to.0 - from.0, px(CELL_WIDTH)),
+            cells(to.1 - from.1, px(CELL_HEIGHT)),
+        );
+    }
+
+    fn cell_at(&self, x: i32, y: i32) -> Slot {
+        let px = |v| scale(v, self.monitor.dpi);
+        let origin = self.desktop.origin.get();
+        let column = (x - origin.0 - px(MARGIN)).max(0) / px(CELL_WIDTH);
+        let row = (y - origin.1 - px(MARGIN)).max(0) / px(CELL_HEIGHT);
+        let grid = Desktop::grid(&self.monitor);
+        (
+            (column as u16).min(grid.columns - 1),
+            (row as u16).min(grid.rows - 1),
+        )
+    }
+
+    fn set_landing(&self, landing: Vec<Slot>) {
+        let d = &self.desktop;
+        if *d.landing.borrow() != landing {
+            d.landing.replace(landing);
+            d.redraw();
+        }
+    }
+
     /// The icon that would take the files, if they were dropped here.
     fn receiver(&self, x: i32, y: i32, files: &[String]) -> Option<(usize, Entry)> {
         let i = self.desktop.item_at(&self.monitor, x, y)?;
@@ -953,6 +1039,10 @@ impl DropTarget for DesktopDrop {
         if d.target.replace(target) != target {
             d.redraw();
         }
+        self.set_landing(match target {
+            Some(_) => Vec::new(),
+            None => self.landing(x, y),
+        });
         match receiver {
             Some((_, e)) if e.path == RECYCLE_BIN => Effect::Move,
             Some((_, e)) if e.directory => forced.unwrap_or_else(|| usual_effect(files, &e.path)),
@@ -967,6 +1057,7 @@ impl DropTarget for DesktopDrop {
     }
 
     fn left(&self) {
+        self.set_landing(Vec::new());
         if self.desktop.target.take().is_some() {
             self.desktop.redraw();
         }
@@ -974,6 +1065,7 @@ impl DropTarget for DesktopDrop {
 
     fn dropped(&self, x: i32, y: i32, files: Vec<String>, effect: Effect) {
         let d = &self.desktop;
+        self.set_landing(Vec::new());
         let send_to = |to: String| {
             operate(match effect {
                 Effect::Copy => Operation::Copy {
@@ -999,18 +1091,8 @@ impl DropTarget for DesktopDrop {
             }
             None => match d.dragging.get() {
                 // Our own icons: put them where they were let go.
-                Some((fx, fy)) if self.monitor.primary => {
-                    let px = |v| scale(v, self.monitor.dpi);
-                    let cells = |by: i32, size: i32| (by as f64 / size as f64).round() as i32;
-                    let columns = cells(x - fx, px(CELL_WIDTH));
-                    let rows = cells(y - fy, px(CELL_HEIGHT));
-                    let selected: Vec<usize> = d.selected.borrow().iter().copied().collect();
-                    Desktop::grid(&self.monitor).move_by(
-                        &mut d.slots.borrow_mut(),
-                        &selected,
-                        columns,
-                        rows,
-                    );
+                Some(from) if self.monitor.primary => {
+                    self.move_selected(&mut d.slots.borrow_mut(), from, (x, y));
                     d.save_places();
                     d.redraw();
                 }
@@ -1019,13 +1101,11 @@ impl DropTarget for DesktopDrop {
                     if let Some(folder) = files::desktop_folders().first() {
                         // New files appear where they were dropped.
                         if self.monitor.primary {
-                            let px = |v| scale(v, self.monitor.dpi);
-                            let column = ((x - px(MARGIN)).max(0) / px(CELL_WIDTH)) as u16;
-                            let row = ((y - px(MARGIN)).max(0) / px(CELL_HEIGHT)) as u16;
+                            let cell = self.cell_at(x, y);
                             let name = files.first().and_then(|f| Path::new(f).file_name());
                             if let Some(name) = name {
                                 let name = name.to_string_lossy().into_owned();
-                                d.saved.borrow_mut().insert(name, (column, row));
+                                d.saved.borrow_mut().insert(name, cell);
                             }
                         }
                         send_to(folder.to_string_lossy().into_owned());

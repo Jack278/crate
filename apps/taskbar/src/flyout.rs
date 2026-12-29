@@ -4,9 +4,11 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 
 use crate_common::edit::TextField;
-use crate_common::layout::{scale, Rect};
+use crate_common::layout::{popup_rect, scale, Rect};
+use crate_common::settings::Edge;
 use crate_common::tray::{Area, Click};
 use crate_common::wifi::{password_ok, Network};
+use crate_ui::{self as ui, Element, Stack, Widget, PAD};
 use crate_win::audio;
 use crate_win::draw::{glyph, Font, Painter};
 use crate_win::monitor::Monitor;
@@ -14,10 +16,10 @@ use crate_win::window::{self, Handler, Key, Kind, Message, OwnedWindow, Window};
 use crate_win::{clipboard, shell, wlan, Result};
 
 use crate::app::App;
-use crate::bar::{layout_of, tray_position, DRAG_DISTANCE};
-use crate::ui::{self, Element, Stack, Widget, PAD};
+use crate::bar::{DRAG_DISTANCE, TIP_MS};
 use crate::worker::detached;
 
+const TIMER_TIP: usize = 1;
 const GAP: i32 = 8;
 const ICON_COLUMNS: usize = 5;
 const ICON_CELL: i32 = 40;
@@ -70,6 +72,8 @@ pub struct Flyout {
     joining: RefCell<Option<Network>>,
     password: RefCell<TextField>,
     drag: RefCell<Option<Drag>>,
+    /// Only open while an icon is dragged from the bar.
+    for_drag: Cell<bool>,
     /// What was open when the panel last lost the focus, and when. Clicking
     /// the same button again should close it, not open it once more.
     closed: Cell<Option<(Content, std::time::Instant)>>,
@@ -91,6 +95,7 @@ impl Flyout {
             joining: RefCell::default(),
             password: RefCell::default(),
             drag: RefCell::default(),
+            for_drag: Cell::new(false),
             closed: Cell::new(None),
         });
         let window = window::create(
@@ -122,6 +127,13 @@ impl Flyout {
     /// focus, because that would end the drag.
     pub fn show_for_drag(&self, anchor: Rect, monitor: Monitor) {
         self.open(Content::Overflow, anchor, monitor);
+        self.for_drag.set(true);
+    }
+
+    pub fn drag_ended(&self) {
+        if self.for_drag.get() {
+            self.close();
+        }
     }
 
     fn open(&self, content: Content, anchor: Rect, monitor: Monitor) {
@@ -137,6 +149,8 @@ impl Flyout {
 
     fn close(&self) {
         self.content.set(None);
+        self.for_drag.set(false);
+        self.stop_tip();
         self.joining.take();
         // Do not keep a typed password in memory longer than needed.
         self.password.take();
@@ -146,6 +160,35 @@ impl Flyout {
             window.hide();
         }
         self.painter.release();
+    }
+
+    pub fn redraw(&self) {
+        if let Some(window) = self.window.get().filter(|_| self.content.get().is_some()) {
+            window.redraw();
+        }
+    }
+
+    fn stop_tip(&self) {
+        if let Some(window) = self.window.get() {
+            window.stop_timer(TIMER_TIP);
+        }
+        if let Some(app) = self.app.upgrade() {
+            app.hide_tip();
+        }
+    }
+
+    /// The mouse has rested on a hidden icon for a moment.
+    fn show_tip(&self, window: &Window, app: &App) {
+        let Some(m) = self.monitor.get() else { return };
+        let elements = self.elements.borrow();
+        let Some(e) = self.hover.get().and_then(|i| elements.get(i)) else {
+            return;
+        };
+        if let Some(Action::TrayIcon(i)) = e.action {
+            if let Some(icon) = app.tray_icons(Area::Overflow).get(i) {
+                app.rest_on_tray(&icon.icon, window.rect_to_screen(e.area), m);
+            }
+        }
     }
 
     /// Something changed. Only matters if that is what is showing.
@@ -179,7 +222,13 @@ impl Flyout {
         let px = |v| scale(v, m.dpi);
         let (width, full) = stack.size();
         let anchor = self.anchor.get();
-        let height = full.min(anchor.top - m.area.top - px(2 * GAP));
+        let edge = app.settings.get().bar_edge;
+        let room = match edge {
+            Edge::Bottom => anchor.top - m.area.top,
+            Edge::Top => m.area.bottom - anchor.bottom,
+            Edge::Left | Edge::Right => m.area.height(),
+        };
+        let height = full.min(room - px(2 * GAP));
         let scroll = self.scroll.get().clamp(0, full - height);
         self.scroll.set(scroll);
         for e in &mut stack.elements {
@@ -188,17 +237,7 @@ impl Flyout {
         }
         self.elements.replace(stack.elements);
 
-        let middle = (anchor.left + anchor.right) / 2;
-        let left = (middle - width / 2)
-            .min(m.area.right - width - px(GAP))
-            .max(m.area.left + px(GAP));
-        let bottom = anchor.top - px(GAP);
-        window.show_at(Rect {
-            left,
-            top: bottom - height,
-            right: left + width,
-            bottom,
-        });
+        window.show_at(popup_rect(anchor, (width, height), m.area, edge, px(GAP)));
     }
 
     /// Whether a point on the screen is over the hidden icons, and if so which
@@ -279,6 +318,11 @@ impl Flyout {
             .painter
             .paint(&app.factory, window, m.dpi, theme.panel, |c| {
                 ui::draw(c, &theme, m.dpi, &elements, self.hover.get());
+                let target = app.tray_target.borrow();
+                if let Some((Area::Overflow, before)) = &*target {
+                    let mark = drop_mark(app, &elements, before.as_deref(), m.dpi);
+                    c.fill(mark, scale(1, m.dpi) as f32, theme.accent);
+                }
             });
         if let Err(e) = result {
             app.log(&format!("flyout frame failed: {e}"));
@@ -329,14 +373,8 @@ impl Flyout {
                 app.click_tray(&icon.icon, Click::Left);
                 return;
             }
-            let (sx, sy) = window.to_screen(x, y);
-            if let Some(before) = self.overflow_position(sx, sy) {
-                app.place_tray_icon(&icon.id, Area::Overflow, before.as_deref());
-            } else if let Some((bar, monitor)) = app.bar_at(sx, sy) {
-                let layout = layout_of(app, &bar, &monitor);
-                let (bx, _) = bar.to_client(sx, sy);
-                let before = tray_position(app, &layout, bx);
-                app.place_tray_icon(&icon.id, Area::Visible, before.as_deref());
+            if let Some((area, before)) = app.stop_tray_drag() {
+                app.place_tray_icon(&icon.id, area, before.as_deref());
             }
             return;
         }
@@ -393,17 +431,37 @@ impl Handler for FlyoutHandler {
                     f.slide(&app, track, x);
                     return Some(0);
                 }
-                if let Some(d) = f.drag.borrow_mut().as_mut() {
-                    let far = scale(DRAG_DISTANCE, f.monitor.get().map_or(96, |m| m.dpi));
+                let dpi = f.monitor.get().map_or(96, |m| m.dpi);
+                let dragged = f.drag.borrow_mut().as_mut().map(|d| {
+                    let far = scale(DRAG_DISTANCE, dpi);
                     d.moving |= (x - d.start.0).abs() > far || (y - d.start.1).abs() > far;
+                    (d.icon, d.moving)
+                });
+                if let Some((icon, moving)) = dragged {
+                    let icons = app.tray_icons(Area::Overflow);
+                    if let Some(icon) = icons.get(icon).filter(|_| moving) {
+                        window.stop_timer(TIMER_TIP);
+                        app.drag_tray(icon, window.to_screen(x, y), dpi);
+                    }
                     return Some(0);
                 }
                 let hit = ui::hit(&f.elements.borrow(), x, y);
                 if f.hover.replace(hit) != hit {
                     window.redraw();
+                    f.stop_tip();
+                    if f.content.get() == Some(Content::Overflow) {
+                        window.start_timer(TIMER_TIP, TIP_MS, 0);
+                    }
                 }
             }
+            Message::Timer(TIMER_TIP) => {
+                window.stop_timer(TIMER_TIP);
+                f.show_tip(window, &app);
+            }
             Message::MouseLeave => {
+                if f.drag.borrow().is_none() {
+                    f.stop_tip();
+                }
                 if f.hover.take().is_some() {
                     window.redraw();
                 }
@@ -413,6 +471,7 @@ impl Handler for FlyoutHandler {
             }
             Message::LeftUp { x, y } => f.mouse_up(window, &app, x, y),
             Message::RightUp { x, y } => {
+                f.stop_tip();
                 let hit = ui::hit(&f.elements.borrow(), x, y);
                 let action = hit.and_then(|i| f.elements.borrow()[i].action.clone());
                 if let Some(Action::TrayIcon(i)) = action {
@@ -431,7 +490,9 @@ impl Handler for FlyoutHandler {
             }
             Message::CaptureLost => {
                 f.sliding.set(None);
-                f.drag.take();
+                if f.drag.take().is_some() {
+                    app.stop_tray_drag();
+                }
             }
             Message::KeyDown { key, ctrl, .. } => return f.key(window, &app, key, ctrl),
             Message::Char(c) => {
@@ -453,6 +514,37 @@ impl Handler for FlyoutHandler {
 }
 
 // ---- What each panel contains -------------------------------------------
+
+/// A line where a dragged icon would go in, or a frame if there are none yet.
+fn drop_mark(app: &App, elements: &[Element<Action>], before: Option<&str>, dpi: u32) -> Rect {
+    let icons = app.tray_icons(Area::Overflow);
+    let cell = |at: usize| {
+        let found = elements
+            .iter()
+            .find(|e| e.action == Some(Action::TrayIcon(at)));
+        found.map(|e| e.area).unwrap_or_default()
+    };
+    let px = |v| scale(v, dpi);
+    let at = before.and_then(|b| icons.iter().position(|i| i.id == b));
+    let (area, x) = match (at, icons.len()) {
+        (Some(at), _) => (cell(at), cell(at).left),
+        (None, 0) => {
+            // Under the words that say what the empty panel is for.
+            let area = elements.first().map(|e| e.area).unwrap_or_default();
+            return Rect {
+                top: area.bottom - px(3),
+                ..area
+            };
+        }
+        (None, count) => (cell(count - 1), cell(count - 1).right),
+    };
+    Rect {
+        left: x - px(1),
+        right: x + px(2),
+        top: area.top + px(8),
+        bottom: area.bottom - px(8),
+    }
+}
 
 fn overflow(app: &App, dpi: u32) -> Stack<Action> {
     let icons = app.tray_icons(Area::Overflow);

@@ -7,9 +7,11 @@ apps/shell-core   Watchdog, startup apps, recovery hotkey. Winlogon starts this.
 apps/taskbar      Bars, previews, tray, volume, Wi-Fi and notification panels.
 apps/launcher     Start and search.
 apps/desktop      Wallpaper and icons.
+apps/settings     The settings window.
 apps/indexer      File name index. A Windows service, the only elevated part.
 crates/common     Logic with no Windows calls. Tested on any operating system.
 crates/resources  Build helper that gives each program its name and icon.
+crates/ui         Buttons, switches and lists drawn the same way everywhere.
 crates/win        Safe wrappers for Windows calls. The only place with `unsafe`.
 tools/setup       Install, uninstall and status.
 tools/probe       Risk checks and measurements.
@@ -39,6 +41,12 @@ Processes signal each other with named events:
 | --- | --- | --- |
 | `Local\Crate.Taskbar.Ready` | taskbar | The first frame is on screen |
 | `Local\Crate.Stop` | taskbar menu | End Crate and, in shell mode, start Explorer |
+
+## Settings
+
+Settings are lines of `name=value` in `%LOCALAPPDATA%\Crate\settings.txt`. `common::settings` reads and writes them; unknown lines and bad values are ignored. After saving, the settings window broadcasts the registered message `Crate.SettingsChanged`, and every part reads the file again and redraws.
+
+Start's pins and folders are in `start-pins`, next to it.
 
 ## The index service
 
@@ -72,6 +80,7 @@ The taskbar is essential. If the launcher or desktop keeps crashing, Crate gives
 | `IPolicyConfig`, to change the sound output | Could change in any update | Failure leaves the output as it was. Not tried on real hardware |
 | `StartupApproved` values | Format is inferred | Unknown or missing values count as enabled |
 | Notification file in `%LOCALAPPDATA%` | Could move | Only its size and date are read, as a hint. Notifications are also read every 30 seconds |
+| Dark right-click menus (`uxtheme.dll` ordinals 135 and 136) | Could change in any update | Skipped if missing. Menus are then light |
 | `RegisterShellHookWindow` | Marked "not intended for general use" | Only an extra. `SetWinEventHook` does the real work |
 | Winlogon restarting a crashed shell | Behaviour not confirmed | Startup apps are limited to once per session |
 

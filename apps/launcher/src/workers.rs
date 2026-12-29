@@ -18,11 +18,14 @@ pub enum Update {
     Icon(String, Option<Image>),
     /// Results for the search with this number.
     Files(u64, Vec<Found>),
+    /// Whether Windows has updates that are waiting for a restart.
+    Waiting(bool),
 }
 
 pub struct Query {
     pub number: u64,
     pub text: String,
+    pub most: usize,
 }
 
 /// Searches files. Only the newest query is ever answered.
@@ -49,7 +52,7 @@ fn search_loop(queries: &Receiver<Query>, mail: &Mail<Update>) {
             }
             continue;
         }
-        let request = protocol::encode_query(&query.text, crate::search::MOST);
+        let request = protocol::encode_query(&query.text, query.most);
         let answer = service.as_ref().and_then(|s| {
             let reply = s.ask(&request, protocol::MAX_REPLY).ok()?;
             protocol::decode_reply(&reply)
@@ -57,10 +60,10 @@ fn search_loop(queries: &Receiver<Query>, mail: &Mail<Update>) {
         let found = match answer {
             Some((true, found)) => found,
             // Still scanning. Its partial answer is worse than none.
-            Some((false, _)) => local.search(&query.text),
+            Some((false, _)) => local.search(&query.text, query.most),
             None => {
                 service = None;
-                local.search(&query.text)
+                local.search(&query.text, query.most)
             }
         };
         mail.send(Update::Files(query.number, found));
@@ -110,13 +113,13 @@ impl Local {
         self.made = Some(Instant::now());
     }
 
-    fn search(&mut self, text: &str) -> Vec<Found> {
+    fn search(&mut self, text: &str, most: usize) -> Vec<Found> {
         if self.index.is_none() {
             self.refresh();
         }
         self.index
             .as_ref()
-            .map(|i| i.search(text, crate::search::MOST))
+            .map(|i| i.search(text, most))
             .unwrap_or_default()
     }
 }
@@ -143,6 +146,17 @@ pub fn shell(mail: Mail<Update>, icon_size: i32) -> Sender<ShellJob> {
         }
     });
     send
+}
+
+/// Ask Windows Update whether a restart is due. Slow, so it has its own thread.
+pub fn check_updates(mail: Mail<Update>) {
+    std::thread::spawn(move || {
+        if let Ok(_com) = Com::for_shell() {
+            if let Ok(waiting) = crate_win::power::updates_waiting() {
+                mail.send(Update::Waiting(waiting));
+            }
+        }
+    });
 }
 
 /// Run something that may block or show its own windows.
