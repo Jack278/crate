@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/common",
+    "crates/resources",
     "crates/win",
     "apps/shell-core",
     "apps/taskbar",
@@ -21,6 +22,7 @@ publish = false
 
 [workspace.dependencies]
 crate-common = { path = "crates/common" }
+crate-resources = { path = "crates/resources" }
 crate-win = { path = "crates/win" }
 windows = "0.101"
 # The two parts of `windows` that its macros and Direct2D types name directly.

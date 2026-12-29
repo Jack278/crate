@@ -14,6 +14,7 @@ name = "crate-desktop"
 version = "0.1.0"
 dependencies = [
  "crate-common",
+ "crate-resources",
  "crate-win",
 ]
 
@@ -22,6 +23,7 @@ name = "crate-indexer"
 version = "0.1.0"
 dependencies = [
  "crate-common",
+ "crate-resources",
  "crate-win",
 ]
 
@@ -30,6 +32,7 @@ name = "crate-launcher"
 version = "0.1.0"
 dependencies = [
  "crate-common",
+ "crate-resources",
  "crate-win",
 ]
 
@@ -38,14 +41,20 @@ name = "crate-probe"
 version = "0.1.0"
 dependencies = [
  "crate-common",
+ "crate-resources",
  "crate-win",
 ]
+
+[[package]]
+name = "crate-resources"
+version = "0.1.0"
 
 [[package]]
 name = "crate-setup"
 version = "0.1.0"
 dependencies = [
  "crate-common",
+ "crate-resources",
  "crate-win",
 ]
 
@@ -54,6 +63,7 @@ name = "crate-shell-core"
 version = "0.1.0"
 dependencies = [
  "crate-common",
+ "crate-resources",
  "crate-win",
 ]
 
@@ -62,6 +72,7 @@ name = "crate-taskbar"
 version = "0.1.0"
 dependencies = [
  "crate-common",
+ "crate-resources",
  "crate-win",
 ]
 

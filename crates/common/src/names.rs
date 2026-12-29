@@ -47,6 +47,9 @@ pub const FAILED_STARTS_VALUE: &str = "FailedStarts";
 /// Volatile key: Windows drops it at sign-out, so it marks "this session".
 pub const SESSION_KEY: &str = r"Software\Crate\Session";
 
+/// Lists Crate under Installed apps in Settings.
+pub const UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\Crate";
+
 /// Class name that applications look up when they add a tray icon.
 pub const TRAY_CLASS: &str = "Shell_TrayWnd";
 

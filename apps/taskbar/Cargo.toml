@@ -11,5 +11,8 @@ publish.workspace = true
 crate-common.workspace = true
 crate-win.workspace = true
 
+[build-dependencies]
+crate-resources.workspace = true
+
 [lints]
 workspace = true

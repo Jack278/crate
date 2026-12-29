@@ -50,7 +50,7 @@ The recovery hotkey, one crash and restart, and recovery after two failed starts
 
 ## Still unproven
 
-- A real sign-in, and `crate-setup install` from start to finish as a standard user. The test machine runs everything as administrator.
+- A real sign-in, and `scripts/install.ps1` or `crate-setup install` from start to finish as a standard user. The test machine runs everything as administrator.
 - An ordinary laptop, and Intel or AMD hardware in shell mode.
 - More than one monitor, mixed scaling, hot plug and docking.
 - Changing volume, muting, choosing an output and volume keys. The machine has no sound device.
