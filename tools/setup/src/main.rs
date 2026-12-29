@@ -24,7 +24,7 @@ mod imp {
     use crate_common::names::*;
     use crate_common::vm::looks_virtual;
     use crate_win::registry::{self, Hive};
-    use crate_win::{process, service, session};
+    use crate_win::{explorer, process, service, session, window};
 
     const USAGE: &str = "\
 crate-setup: use Crate as your Windows shell
@@ -99,6 +99,14 @@ If you are ever stuck without a taskbar:
             if is_vm() { "yes" } else { "no" }
         );
         println!("Failed starts:         {}", session::failed_starts());
+        println!(
+            "Folders open in:       {}",
+            if explorer::has_folders() {
+                "Crate"
+            } else {
+                "Explorer"
+            }
+        );
         println!("Installed in:          {}", install_dir()?.display());
         Ok(())
     }
@@ -120,6 +128,11 @@ If you are ever stuck without a taskbar:
         copy_all(source, &target)?;
         if let Err(e) = list_as_installed(&target) {
             println!("Crate will be missing from Installed apps: {e}");
+        }
+        if session::settings().files.take_folders {
+            if let Err(e) = explorer::take_folders(&target.join(FILES_EXE)) {
+                println!("Other programs will still open folders in Explorer: {e}");
+            }
         }
         // Last, so a failed copy can never leave a shell setting that points
         // at a missing file.
@@ -151,6 +164,14 @@ If you are ever stuck without a taskbar:
         registry::write_user_u32(UNINSTALL_KEY, "NoRepair", 1)
     }
 
+    /// The file manager stays ready for a while after its last window closed,
+    /// and Windows locks the file of a running program.
+    fn end_files() {
+        if window::send_to(FILES_CONTROL_CLASS, FILES_REQUEST, b"--quit") {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+    }
+
     fn copy_all(source: &Path, target: &Path) -> Outcome {
         if source == target {
             return Ok(());
@@ -161,6 +182,7 @@ If you are ever stuck without a taskbar:
             }
         }
         std::fs::create_dir_all(target).map_err(|e| e.to_string())?;
+        end_files();
         for exe in ALL_EXES {
             std::fs::copy(source.join(exe), target.join(exe))
                 .map_err(|e| format!("could not copy {exe}: {e}. Is Crate running?"))?;
@@ -177,10 +199,14 @@ If you are ever stuck without a taskbar:
                 .as_deref()
                 .unwrap_or("Explorer (default)")
         );
+        if let Err(e) = explorer::give_back_folders() {
+            println!("Folders may still open in Crate: {e}");
+        }
         if let Err(e) = registry::delete_user_key(UNINSTALL_KEY) {
             println!("Crate may still show under Installed apps: {e}");
         }
         let target = install_dir()?;
+        end_files();
         let kept: Vec<_> = ALL_EXES
             .into_iter()
             .map(|exe| target.join(exe))

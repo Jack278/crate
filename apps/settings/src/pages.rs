@@ -1,6 +1,7 @@
 //! What each settings page contains. No state and no windows.
 
-use crate_common::settings::{Accent, Edge, Look, Place, Settings, Size};
+use crate_common::files::views::View;
+use crate_common::settings::{Accent, Edge, Files, Look, Opening, Place, Settings, Size};
 use crate_ui::{Element, Stack, Widget};
 use crate_win::draw::{glyph, Font};
 use crate_win::theme::{accent, Theme};
@@ -17,11 +18,20 @@ pub enum Page {
     Appearance,
     Taskbar,
     Start,
+    Files,
+    FileActions,
     System,
 }
 
 impl Page {
-    const ALL: [Page; 4] = [Page::Appearance, Page::Taskbar, Page::Start, Page::System];
+    const ALL: [Page; 6] = [
+        Page::Appearance,
+        Page::Taskbar,
+        Page::Start,
+        Page::Files,
+        Page::FileActions,
+        Page::System,
+    ];
 
     /// The word that opens this page from the command line.
     pub fn from_word(word: &str) -> Option<Page> {
@@ -29,6 +39,8 @@ impl Page {
             "appearance" => Page::Appearance,
             "taskbar" => Page::Taskbar,
             "start" => Page::Start,
+            "files" => Page::Files,
+            "file-actions" => Page::FileActions,
             "system" => Page::System,
             _ => return None,
         })
@@ -39,6 +51,8 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Taskbar => "Taskbar",
             Page::Start => "Start and search",
+            Page::Files => "File display",
+            Page::FileActions => "File actions",
             Page::System => "System",
         }
     }
@@ -48,6 +62,8 @@ impl Page {
             Page::Appearance => glyph::COLOUR,
             Page::Taskbar => glyph::TASKBAR,
             Page::Start => glyph::START,
+            Page::Files => glyph::FOLDER,
+            Page::FileActions => glyph::OPEN_WITH,
             Page::System => glyph::SYSTEM,
         }
     }
@@ -73,6 +89,8 @@ pub fn build(page: Page, s: &Settings, theme: &Theme, dpi: u32) -> Vec<Element<A
         Page::Appearance => appearance(&mut b, s, theme),
         Page::Taskbar => taskbar(&mut b, s),
         Page::Start => start(&mut b, s, theme),
+        Page::Files => file_display(&mut b, s),
+        Page::FileActions => file_actions(&mut b, s),
         Page::System => system(&mut b),
     }
     b.stack.elements
@@ -153,6 +171,28 @@ impl Builder {
         self.place((left, y - 40, 44, 24), Widget::Switch(on), action);
     }
 
+    /// One card with a line for each switch, for pages that have many.
+    fn switches(&mut self, s: &Settings, lines: &[(&str, &str, Field)]) {
+        const LINE: i32 = 54;
+        let height = LINE * lines.len() as i32 + 8;
+        let (left, top) = (SIDE + EDGE, self.y + 4);
+        self.place((left, self.y, card_width(), height), Widget::Box, None);
+        for (i, (title, detail, field)) in lines.iter().enumerate() {
+            let y = top + LINE * i as i32;
+            self.words((left + INSIDE, y + 6, 440, 22), title, Font::Strong, false);
+            self.words((left + INSIDE, y + 27, 460, 18), detail, Font::Small, true);
+            let mut changed = *s;
+            let on = {
+                let on = field(&mut changed.files);
+                *on = !*on;
+                !*on
+            };
+            let at = (left + card_width() - INSIDE - 44, y + 15, 44, 24);
+            self.place(at, Widget::Switch(on), Some(Action::Use(changed)));
+        }
+        self.y += height + GAP;
+    }
+
     fn link(&mut self, glyph: &'static str, title: &str, detail: &str, action: Action) {
         let row = Widget::Row {
             glyph,
@@ -167,6 +207,9 @@ impl Builder {
         self.y += 52 + 6;
     }
 }
+
+/// Which switch of the file manager a line is about.
+type Field = fn(&mut Files) -> &mut bool;
 
 fn card_width() -> i32 {
     WIDTH - SIDE - 2 * EDGE
@@ -315,6 +358,122 @@ fn start(b: &mut Builder, s: &Settings, theme: &Theme) {
     );
 }
 
+fn file_display(b: &mut Builder, s: &Settings) {
+    let view = |text, view| {
+        let files = Files { view, ..s.files };
+        (text, s.files.view == view, Settings { files, ..*s })
+    };
+    b.choices(
+        "View",
+        "For folders that have no view of their own yet",
+        &[
+            view("Details", View::Details),
+            view("List", View::List),
+            view("Tiles", View::Tiles),
+            view("Medium", View::Medium),
+            view("Large", View::Large),
+            view("Largest", View::ExtraLarge),
+        ],
+    );
+    b.switches(
+        s,
+        &[
+            (
+                "File name extensions",
+                "Show endings such as .txt and .jpg",
+                |f| &mut f.extensions,
+            ),
+            (
+                "Hidden files",
+                "Show files and folders that are marked as hidden",
+                |f| &mut f.hidden,
+            ),
+            (
+                "Protected system files",
+                "Show files that Windows needs. Best left off",
+                |f| &mut f.system,
+            ),
+            (
+                "Item check boxes",
+                "Select several files without holding Ctrl",
+                |f| &mut f.checkboxes,
+            ),
+            (
+                "Compact view",
+                "Less space between rows, so more fits on the screen",
+                |f| &mut f.compact,
+            ),
+            (
+                "Folder sizes",
+                "Add up what is in each folder, on this computer's own drives",
+                |f| &mut f.folder_sizes,
+            ),
+            (
+                "Folders first",
+                "Keep folders above files in every order",
+                |f| &mut f.folders_first,
+            ),
+        ],
+    );
+}
+
+fn file_actions(b: &mut Builder, s: &Settings) {
+    let open = |text, opening| {
+        let files = Files { opening, ..s.files };
+        (text, s.files.opening == opening, Settings { files, ..*s })
+    };
+    b.choices(
+        "Start with",
+        "What a new file window shows",
+        &[
+            open("Home", Opening::Home),
+            open("Downloads", Opening::Downloads),
+            open("Documents", Opening::Documents),
+            open("Last tabs", Opening::LastTabs),
+        ],
+    );
+    b.switches(
+        s,
+        &[
+            (
+                "Change extensions when renaming",
+                "When off, renaming only changes the part before the last dot",
+                |f| &mut f.edit_extensions,
+            ),
+            (
+                "Open with one click",
+                "Hold Ctrl or drag a frame to select instead",
+                |f| &mut f.single_click,
+            ),
+            (
+                "Ask before deleting",
+                "Even if files only go to the Recycle Bin",
+                |f| &mut f.confirm_delete,
+            ),
+            (
+                "Use tabs",
+                "Folders opened by other programs become a tab, not a window",
+                |f| &mut f.in_tabs,
+            ),
+            (
+                "Remember each folder's view",
+                "Keep the view, order and groups you pick for a folder",
+                |f| &mut f.remember_views,
+            ),
+            (
+                "Recent files",
+                "Show files you opened lately on the Home page",
+                |f| &mut f.recent,
+            ),
+            (
+                "Use Crate for all folders",
+                "Open folders in Crate when other programs show them",
+                |f| &mut f.take_folders,
+            ),
+        ],
+    );
+}
+
 fn place_name((across, down): (Place, Place)) -> &'static str {
     match (down, across) {
         (Place::Start, Place::Start) => "Top left",
@@ -411,6 +570,26 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_file_switch_can_be_changed() {
+        let s = Settings::default();
+        let mut lines = Vec::new();
+        for page in [Page::Files, Page::FileActions] {
+            for e in build(page, &s, &Theme::of(&s), 96) {
+                if let (Widget::Switch(on), Some(Action::Use(to))) = (e.widget, e.action) {
+                    let (old, new) = (s.to_lines(), to.to_lines());
+                    let changed: Vec<_> = old.iter().zip(&new).filter(|(a, b)| a != b).collect();
+                    assert_eq!(changed.len(), 1);
+                    assert!(changed[0].0.ends_with(if on { "=on" } else { "=off" }));
+                    lines.push(changed[0].0.clone());
+                }
+            }
+        }
+        lines.sort();
+        lines.dedup();
+        assert_eq!(lines.len(), 14);
     }
 
     #[test]

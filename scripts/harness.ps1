@@ -192,7 +192,7 @@ Shot "03-shell"
 Start-Sleep 3
 Shot "04-shell-store"
 
-foreach ($more in "extra", "features") { . "$PSScriptRoot\harness-$more.ps1" }
+foreach ($more in "extra", "features", "files") { . "$PSScriptRoot\harness-$more.ps1" }
 
 Section "idle budget, 60 s"
 Start-Sleep 20

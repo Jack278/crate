@@ -5,8 +5,14 @@
 #![forbid(unsafe_code)]
 #![cfg(windows)]
 
+pub mod form;
+pub mod menu;
+pub mod shell_rows;
+pub mod typing;
+
 use std::rc::Rc;
 
+use crate_common::edit::TextField;
 use crate_common::layout::{scale, Rect};
 use crate_win::draw::{Align, Canvas, Colour, Font, Image};
 use crate_win::theme::Theme;
@@ -39,7 +45,15 @@ pub enum Widget {
         hint: &'static str,
         caret: usize,
     },
+    /// A text field with a selection.
+    Edit {
+        field: TextField,
+        hint: &'static str,
+        active: bool,
+    },
     Picture(Option<Rc<Image>>),
+    /// A picture as large as its place.
+    Fit(Option<Rc<Image>>),
     Card,
     /// A quiet background behind several other elements.
     Box,
@@ -161,6 +175,15 @@ pub fn hit<A>(elements: &[Element<A>], x: i32, y: i32) -> Option<usize> {
     elements
         .iter()
         .rposition(|e| e.action.is_some() && e.area.contains(x, y))
+}
+
+/// The part of a text field that the text is in.
+pub fn field_words(area: Rect, dpi: u32) -> Rect {
+    Rect {
+        left: area.left + scale(10, dpi),
+        right: area.right - scale(10, dpi),
+        ..area
+    }
 }
 
 /// Where along a slider the mouse is, from 0 to 100.
@@ -291,6 +314,17 @@ pub fn draw<A>(c: &Canvas, t: &Theme, dpi: u32, elements: &[Element<A>], hover: 
                     c.fill(caret, 0.0, t.accent);
                 });
             }
+            Widget::Edit {
+                field,
+                hint,
+                active,
+            } => {
+                c.fill(a, radius, t.field);
+                if *active {
+                    c.outline(a, radius, px(1).max(1) as f32, t.accent);
+                }
+                typing::draw(c, t, dpi, field_words(a, dpi), field, hint, *active);
+            }
             Widget::Picture(image) => {
                 if hot {
                     c.fill(a, radius, t.hover);
@@ -307,6 +341,11 @@ pub fn draw<A>(c: &Canvas, t: &Theme, dpi: u32, elements: &[Element<A>], hover: 
                 match image {
                     Some(image) => c.image(image, area, 1.0),
                     None => c.fill(area.inset(px(4)), px(4) as f32, t.muted),
+                }
+            }
+            Widget::Fit(image) => {
+                if let Some(image) = image {
+                    c.image(image, a, 1.0);
                 }
             }
             Widget::Card => c.fill(a, radius, if hot { t.active } else { t.hover }),

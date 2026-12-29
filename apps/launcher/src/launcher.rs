@@ -15,6 +15,7 @@ use crate_common::names::{
 use crate_common::settings::Settings;
 use crate_common::store::Store;
 use crate_common::tiles::{Tile, Tiles};
+use crate_ui::menu::{self, At, Entry, Item as Row};
 use crate_win::apps::{self, App};
 use crate_win::com::Com;
 use crate_win::draw::{glyph, Align, Canvas, Factory, Font, Image, Painter};
@@ -514,42 +515,60 @@ impl Launcher {
             Administrator(String),
             Location(String),
         }
-        let row = |text: &str, choice| Some((text.to_string(), choice));
+        let row = |text: &str, glyph, choice| -> Entry<Choice> {
+            Row::new(text, choice).glyph(glyph).into()
+        };
         let mut rows = Vec::new();
         match (tile, self.folder.get()) {
             (Some(at), Some(folder)) => {
-                rows.push(row("Move out of folder", Choice::TakeOut(folder, at)));
-                rows.push(None);
+                rows.push(row(
+                    "Move out of folder",
+                    glyph::UPWARD,
+                    Choice::TakeOut(folder, at),
+                ));
+                rows.push(Entry::Line);
             }
             (Some(at), None) => {
-                rows.push(row("New folder", Choice::NewFolder(at)));
+                rows.push(row("New folder", glyph::NEW_FOLDER, Choice::NewFolder(at)));
                 for (i, tile) in self.pins.borrow().list().iter().enumerate() {
                     if let Tile::Folder { name, .. } = tile {
-                        rows.push(row(&format!("Move to {name}"), Choice::Join(at, i)));
+                        rows.push(row(
+                            &format!("Move to {name}"),
+                            glyph::FOLDER,
+                            Choice::Join(at, i),
+                        ));
                     }
                 }
-                rows.push(None);
+                rows.push(Entry::Line);
             }
             (None, _) => {}
         }
         if let Some(app) = &app {
             let id = app.id.clone();
             rows.push(if self.pins.borrow().contains(&id) {
-                row("Unpin from Start", Choice::Unpin(id.clone()))
+                row("Unpin from Start", glyph::UNPIN, Choice::Unpin(id.clone()))
             } else {
-                row("Pin to Start", Choice::Pin(id.clone()))
+                row("Pin to Start", glyph::PIN, Choice::Pin(id.clone()))
             });
-            rows.push(row("Pin to taskbar", Choice::PinToTaskbar(id)));
+            rows.push(row(
+                "Pin to taskbar",
+                glyph::TASKBAR,
+                Choice::PinToTaskbar(id),
+            ));
         }
         let program = app.and_then(|a| a.program);
         if let Some(program) = &program {
             let choice = Choice::Administrator(program.clone());
-            rows.push(row("Run as administrator", choice));
+            rows.push(row("Run as administrator", glyph::SHIELD, choice));
         }
         if let Some(path) = path.or(program) {
-            rows.push(row("Open file location", Choice::Location(path)));
+            rows.push(row(
+                "Open file location",
+                glyph::FOLDER,
+                Choice::Location(path),
+            ));
         }
-        let Some(choice) = window.choose(rows) else {
+        let Some(choice) = self.menu(window, rows) else {
             return;
         };
         match choice {
@@ -592,9 +611,7 @@ impl Launcher {
             }
             Choice::Location(path) => {
                 self.close(window);
-                return workers::detached(move || {
-                    shell::open_with("explorer.exe", &format!("/select,\"{path}\""))
-                });
+                return workers::detached(move || process::open_files(&["--select", &path]));
             }
         }
         self.save_pins();
@@ -607,14 +624,16 @@ impl Launcher {
             Rename,
             Ungroup,
         }
-        let row = |text: &str, choice| Some((text.to_string(), choice));
+        let row = |text: &str, glyph, choice| -> Entry<Choice> {
+            Row::new(text, choice).glyph(glyph).into()
+        };
         let rows = vec![
-            row("Open", Choice::Open),
-            row("Rename", Choice::Rename),
-            None,
-            row("Ungroup", Choice::Ungroup),
+            row("Open", glyph::FOLDER, Choice::Open),
+            row("Rename", glyph::RENAME, Choice::Rename),
+            Entry::Line,
+            row("Ungroup", glyph::VIEW, Choice::Ungroup),
         ];
-        match window.choose(rows) {
+        match self.menu(window, rows) {
             Some(Choice::Open) => self.open_folder(window, Some(at)),
             Some(Choice::Rename) => {
                 self.open_folder(window, Some(at));
@@ -629,19 +648,25 @@ impl Launcher {
         }
     }
 
+    fn menu<T: 'static>(&self, window: &Window, rows: Vec<Entry<T>>) -> Option<T> {
+        menu::show(&self.factory, self.theme.get(), window, At::Mouse, rows)
+    }
+
     fn user_menu(&self, window: &Window) {
         enum Choice {
             Run(Command),
             Account,
         }
-        let row = |text: &str, choice| Some((text.to_string(), choice));
+        let row = |text: &str, glyph, choice| -> Entry<Choice> {
+            Row::new(text, choice).glyph(glyph).into()
+        };
         let rows = vec![
-            row("Account settings", Choice::Account),
-            None,
-            row("Lock", Choice::Run(Command::Lock)),
-            row("Sign out", Choice::Run(Command::SignOut)),
+            row("Account settings", glyph::USER, Choice::Account),
+            Entry::Line,
+            row("Lock", glyph::LOCK, Choice::Run(Command::Lock)),
+            row("Sign out", glyph::SIGN_OUT, Choice::Run(Command::SignOut)),
         ];
-        if let Some(choice) = window.choose(rows) {
+        if let Some(choice) = self.menu(window, rows) {
             self.close(window);
             match choice {
                 Choice::Run(command) => self.run_command(command),
@@ -651,20 +676,30 @@ impl Launcher {
     }
 
     fn power_menu(&self, window: &Window) {
-        let row = |text: &str, command| Some((text.to_string(), command));
+        let row = |text: &str, glyph, command| -> Entry<Command> {
+            Row::new(text, command).glyph(glyph).into()
+        };
         let mut rows = vec![
-            row("Lock", Command::Lock),
-            row("Sleep", Command::Sleep),
-            row("Sign out", Command::SignOut),
-            None,
+            row("Lock", glyph::LOCK, Command::Lock),
+            row("Sleep", glyph::SLEEP, Command::Sleep),
+            row("Sign out", glyph::SIGN_OUT, Command::SignOut),
+            Entry::Line,
         ];
         if self.updates_waiting.get() {
-            rows.push(row("Update and shut down", Command::UpdateAndShutDown));
-            rows.push(row("Update and restart", Command::UpdateAndRestart));
+            rows.push(row(
+                "Update and shut down",
+                glyph::UPDATE,
+                Command::UpdateAndShutDown,
+            ));
+            rows.push(row(
+                "Update and restart",
+                glyph::UPDATE,
+                Command::UpdateAndRestart,
+            ));
         }
-        rows.push(row("Shut down", Command::ShutDown));
-        rows.push(row("Restart", Command::Restart));
-        if let Some(command) = window.choose(rows) {
+        rows.push(row("Shut down", glyph::POWER, Command::ShutDown));
+        rows.push(row("Restart", glyph::RESTART, Command::Restart));
+        if let Some(command) = self.menu(window, rows) {
             self.close(window);
             self.run_command(command);
         }
@@ -1275,7 +1310,7 @@ impl Launcher {
             Message::Posted(POST_WIN_KEY) | Message::Hotkey(HOTKEY_SEARCH | HOTKEY_RUN) => {
                 self.toggle(window);
             }
-            Message::Hotkey(HOTKEY_FILES) => workers::detached(|| shell::open("explorer.exe")),
+            Message::Hotkey(HOTKEY_FILES) => workers::detached(|| process::open_files(&[])),
             Message::Posted(POST_MAIL) => self.receive(window),
             Message::Other { id, .. } if id == self.open_message => self.toggle(window),
             Message::Active(false) => {

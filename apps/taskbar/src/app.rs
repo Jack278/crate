@@ -16,6 +16,7 @@ use crate_common::settings::Settings;
 use crate_common::store::Store;
 use crate_common::tray::{self, Area, Click, Command, IconKey, Part, TrayModel, TrayOrder};
 use crate_common::windows_list::merge_order;
+use crate_ui::menu::{self, At, Entry};
 use crate_win::apps::{self, App as InstalledApp};
 use crate_win::com::Com;
 use crate_win::draw::{Factory, Image};
@@ -26,7 +27,7 @@ use crate_win::sync::Event;
 use crate_win::text::local_now;
 use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Kind, Message, OwnedWindow, Window};
-use crate_win::{audio, dragdrop, icons, session, toasts, wlan, Result};
+use crate_win::{audio, dragdrop, explorer, icons, session, toasts, wlan, Result};
 
 use crate::bar::{Bar, BarDrop};
 use crate::bubble::Bubble;
@@ -314,6 +315,11 @@ impl App {
         })
     }
 
+    /// Show a menu at the mouse and wait for a choice.
+    pub fn menu<T: 'static>(&self, window: &Window, rows: Vec<Entry<T>>) -> Option<T> {
+        menu::show(&self.factory, self.theme.get(), window, At::Mouse, rows)
+    }
+
     pub fn redraw(&self) {
         for bar in self.bars.borrow().iter() {
             bar.window.redraw();
@@ -386,8 +392,13 @@ impl App {
         self.refresh_pending.set(false);
         let current = shell::app_windows();
         let previous = self.windows.take();
+        let take = self.mode == Mode::Shell && self.settings.get().files.take_folders;
         for w in current.iter().filter(|w| !previous.contains(w)) {
             self.job(Job::Identify(*w));
+            if take && explorer::is_folder_window(*w) {
+                let w = *w;
+                worker::detached(move || worker::take_folder(w));
+            }
         }
         let merged = merge_order(&previous, &current);
         if merged != previous {
@@ -455,9 +466,11 @@ impl App {
     }
 
     pub fn app(&self, key: &str) -> InstalledApp {
-        if key.to_ascii_lowercase().ends_with(SETTINGS_EXE) {
+        let lower = key.to_ascii_lowercase();
+        let own = [(SETTINGS_EXE, "Crate Settings"), (FILES_EXE, "Files")];
+        if let Some((_, name)) = own.iter().find(|(exe, _)| lower.ends_with(exe)) {
             return InstalledApp {
-                name: "Crate Settings".into(),
+                name: name.to_string(),
                 id: key.to_string(),
                 program: Some(key.to_string()),
             };

@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::mem::size_of;
 use std::rc::Rc;
 
-use crate_common::layout::Rect;
+use crate_common::layout::{scale, Rect};
 use windows::core::{BOOL, PCWSTR};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -20,7 +20,9 @@ use windows::Win32::System::LibraryLoader::{
     GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
 };
 use windows::Win32::UI::Controls::WM_MOUSELEAVE;
-use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
+use windows::Win32::UI::HiDpi::{
+    AdjustWindowRectExForDpi, GetDpiForWindow, GetSystemMetricsForDpi,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
@@ -43,7 +45,13 @@ pub enum Key {
     PageUp,
     PageDown,
     F2,
+    F3,
     F5,
+    F6,
+    F11,
+    F4,
+    Plus,
+    Minus,
     Space,
     /// The key that opens a context menu.
     Menu,
@@ -67,7 +75,13 @@ fn key(code: usize) -> Option<Key> {
         VK_PRIOR => Key::PageUp,
         VK_NEXT => Key::PageDown,
         VK_F2 => Key::F2,
+        VK_F3 => Key::F3,
         VK_F5 => Key::F5,
+        VK_F6 => Key::F6,
+        VK_F11 => Key::F11,
+        VK_F4 => Key::F4,
+        VK_OEM_PLUS | VK_ADD => Key::Plus,
+        VK_OEM_MINUS | VK_SUBTRACT => Key::Minus,
         VK_SPACE => Key::Space,
         VK_APPS => Key::Menu,
         // Letter and digit key codes are their ASCII capitals.
@@ -89,6 +103,8 @@ pub enum Message<'a> {
     DoubleClick { x: i32, y: i32 },
     RightUp { x: i32, y: i32 },
     MiddleUp { x: i32, y: i32 },
+    /// The extra buttons on the side of a mouse: back, or forward.
+    SideUp { back: bool },
     /// Positive is up. One notch is 120.
     Wheel { delta: i32, x: i32, y: i32 },
     /// Another window took the mouse during a drag. Abandon the drag.
@@ -106,6 +122,8 @@ pub enum Message<'a> {
     DisplayChange,
     SettingChange,
     DpiChange,
+    /// Which part of a `Kind::Frame` window is here? Answer with a `Zone`.
+    Zone { x: i32, y: i32 },
     /// The user closed the window. Answer it to keep the window.
     Close,
     /// Everything else, including registered messages.
@@ -131,6 +149,44 @@ pub enum Kind {
     Desktop,
     /// An ordinary window with a title bar and a taskbar button. Starts hidden.
     App,
+    /// Like `App`, but it can be resized and draws its own title bar. It says
+    /// where that is by answering `Message::Zone`. Starts hidden.
+    Frame,
+}
+
+/// What a point in a `Kind::Frame` window does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(isize)]
+pub enum Zone {
+    Client = HTCLIENT as isize,
+    /// Moves the window, like a title bar.
+    Caption = HTCAPTION as isize,
+    /// The maximise button. Windows shows its snap layouts over it.
+    Maximise = HTMAXBUTTON as isize,
+}
+
+/// The shape of the mouse pointer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Pointer {
+    #[default]
+    Arrow,
+    Text,
+    /// For dragging a vertical edge.
+    Resize,
+}
+
+// Clippy misfires on this for the GNU target, although it is const already.
+#[allow(clippy::missing_const_for_thread_local)]
+mod pointer {
+    use super::*;
+    thread_local! {
+        pub static POINTER: Cell<Pointer> = const { Cell::new(Pointer::Arrow) };
+    }
+}
+
+/// Change the pointer for this thread's windows, until the next call.
+pub fn set_pointer(shape: Pointer) {
+    pointer::POINTER.set(shape);
 }
 
 /// A window handle that does not own the window.
@@ -183,8 +239,115 @@ struct State {
     tracking_mouse: Cell<bool>,
     /// The first half of a character that arrives as two WM_CHAR messages.
     surrogate: Cell<u16>,
-    /// Never let this window come above another, even when it has the focus.
-    bottom: bool,
+    kind: Kind,
+}
+
+/// The smallest size of a `Kind::Frame` window, at 96 DPI.
+const FRAME_LEAST: (i32, i32) = (520, 340);
+
+/// Messages that only windows with their own title bar treat specially.
+/// `None` means the message is not one of them.
+///
+/// # Safety
+/// The arguments must be the ones Windows passed to the window procedure.
+unsafe fn frame_message(
+    state: &State,
+    hwnd: HWND,
+    id: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> Option<LRESULT> {
+    let window = Window(hwnd);
+    let on_maximise = w.0 == HTMAXBUTTON as usize;
+    let here = || {
+        let (x, y) = point(l);
+        window.to_client(x, y)
+    };
+    match id {
+        WM_NCCALCSIZE if w.0 != 0 => {
+            // Keep the thin borders at the sides, which Windows needs for
+            // resizing, and give the height of the title bar to us.
+            // SAFETY: for this message `l` points at the parameters, which we
+            // may change until we return.
+            unsafe {
+                let sizes = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
+                let top = sizes.rgrc[0].top;
+                let result = DefWindowProcW(hwnd, id, w, l);
+                // A maximised window hangs over the edges of the screen.
+                let over = if IsZoomed(hwnd).as_bool() {
+                    window.border()
+                } else {
+                    0
+                };
+                sizes.rgrc[0].top = top + over;
+                Some(result)
+            }
+        }
+        WM_NCHITTEST => {
+            // SAFETY: passes the original arguments straight through.
+            let usual = unsafe { DefWindowProcW(hwnd, id, w, l) };
+            if usual.0 != HTCLIENT as isize {
+                return Some(usual);
+            }
+            let (x, y) = here();
+            if y < window.border() / 2 && !window.is_maximised() {
+                return Some(LRESULT(HTTOP as isize));
+            }
+            let zone = state.handler.message(&window, Message::Zone { x, y });
+            Some(LRESULT(zone.unwrap_or(HTCLIENT as isize)))
+        }
+        // The maximise button is not part of the client area, so that Windows
+        // can show snap layouts. To the handler it is a button like any other.
+        WM_NCMOUSEMOVE if on_maximise => {
+            let mut track = TRACKMOUSEEVENT {
+                cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE | TME_NONCLIENT,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            // SAFETY: `track` is a live, fully initialised local.
+            let _ = unsafe { TrackMouseEvent(&mut track) };
+            let (x, y) = here();
+            state.handler.message(&window, Message::MouseMove { x, y });
+            None
+        }
+        WM_NCMOUSEMOVE | WM_NCMOUSELEAVE => {
+            state.handler.message(&window, Message::MouseLeave);
+            None
+        }
+        WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK if on_maximise => {
+            let (x, y) = here();
+            state.handler.message(&window, Message::LeftDown { x, y });
+            Some(LRESULT(0))
+        }
+        WM_NCLBUTTONUP if on_maximise => {
+            let (x, y) = here();
+            state.handler.message(&window, Message::LeftUp { x, y });
+            Some(LRESULT(0))
+        }
+        WM_GETMINMAXINFO => {
+            // SAFETY: for this message `l` points at a structure to fill in.
+            unsafe {
+                let limits = &mut *(l.0 as *mut MINMAXINFO);
+                let dpi = window.dpi();
+                limits.ptMinTrackSize.x = scale(FRAME_LEAST.0, dpi);
+                limits.ptMinTrackSize.y = scale(FRAME_LEAST.1, dpi);
+            }
+            Some(LRESULT(0))
+        }
+        WM_DPICHANGED => {
+            // SAFETY: for this message `l` points at the size Windows suggests.
+            let r = unsafe { *(l.0 as *const RECT) };
+            window.set_area(Rect {
+                left: r.left,
+                top: r.top,
+                right: r.right,
+                bottom: r.bottom,
+            });
+            None
+        }
+        _ => None,
+    }
 }
 
 fn held(key: VIRTUAL_KEY) -> bool {
@@ -222,12 +385,18 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
         Rc::from_raw(raw)
     };
 
+    if state.kind == Kind::Frame {
+        // SAFETY: these are the arguments of this call.
+        if let Some(answer) = unsafe { frame_message(&state, hwnd, id, w, l) } {
+            return answer;
+        }
+    }
     let (x, y) = point(l);
     let message = match id {
         WM_PAINT => Message::Paint,
         // Direct2D paints everything. Erasing first would only flicker.
         WM_ERASEBKGND => return LRESULT(1),
-        WM_WINDOWPOSCHANGING if state.bottom => {
+        WM_WINDOWPOSCHANGING if state.kind == Kind::Desktop => {
             // SAFETY: Windows passes a WINDOWPOS that we may change until we
             // return.
             unsafe {
@@ -259,6 +428,26 @@ unsafe extern "system" fn procedure(hwnd: HWND, id: u32, w: WPARAM, l: LPARAM) -
         WM_LBUTTONDBLCLK => Message::DoubleClick { x, y },
         WM_RBUTTONUP => Message::RightUp { x, y },
         WM_MBUTTONUP => Message::MiddleUp { x, y },
+        WM_XBUTTONUP => Message::SideUp {
+            back: (w.0 >> 16) as u16 == XBUTTON1,
+        },
+        WM_SETCURSOR
+            if (l.0 as u16) == HTCLIENT as u16 && pointer::POINTER.get() != Pointer::Arrow =>
+        {
+            let shape = match pointer::POINTER.get() {
+                Pointer::Text => IDC_IBEAM,
+                _ => IDC_SIZEWE,
+            };
+            // SAFETY: loads a shared system cursor that needs no cleanup.
+            unsafe {
+                if let Ok(cursor) = LoadCursorW(None, shape) {
+                    SetCursor(Some(cursor));
+                }
+            }
+            return LRESULT(1);
+        }
+        // Alt+Enter is a shortcut of ours. Windows would only beep.
+        WM_SYSCHAR if w.0 == 13 => return LRESULT(0),
         WM_MOUSEWHEEL => {
             // Unlike every other mouse message, this one has screen positions.
             let (x, y) = Window(hwnd).to_client(x, y);
@@ -377,10 +566,11 @@ pub fn create(
         Kind::Bar | Kind::Toast => WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
         Kind::Panel => WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         Kind::Desktop => WS_EX_TOOLWINDOW,
-        Kind::App => WS_EX_APPWINDOW,
+        Kind::App | Kind::Frame => WS_EX_APPWINDOW,
     };
     let style = match kind {
         Kind::App => WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+        Kind::Frame => WS_OVERLAPPEDWINDOW,
         _ => WS_POPUP,
     };
     if composited && kind != Kind::Hidden {
@@ -390,7 +580,7 @@ pub fn create(
         handler,
         tracking_mouse: Cell::new(false),
         surrogate: Cell::new(0),
-        bottom: kind == Kind::Desktop,
+        kind,
     }));
     // SAFETY: `state` is handed to the window procedure, which releases it at
     // WM_NCDESTROY. If creation fails before WM_NCCREATE it leaks, which is
@@ -433,6 +623,11 @@ pub fn create(
                     size_of_val(&round) as u32,
                 );
             }
+            Kind::Frame => {
+                // Ask for the client area again, now that we answer for it.
+                let flags = SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags | SWP_NOACTIVATE);
+            }
             Kind::Hidden | Kind::App => {}
         }
     }
@@ -440,6 +635,18 @@ pub fn create(
 }
 
 impl Window {
+    /// Stands for no window at all. Every call on it does nothing.
+    pub fn none() -> Window {
+        Window(HWND::default())
+    }
+
+    /// Stay above another window, and close along with it.
+    pub fn set_owner(&self, owner: &Window) {
+        // SAFETY: takes plain values. For a window that is not a child this
+        // sets the owner, whatever the constant is called.
+        unsafe { SetWindowLongPtrW(self.0, GWLP_HWNDPARENT, owner.0 .0 as isize) };
+    }
+
     pub fn poster(&self) -> Poster {
         Poster(self.0 .0 as isize)
     }
@@ -551,6 +758,114 @@ impl Window {
                 SWP_NOACTIVATE | SWP_NOZORDER,
             )
         };
+    }
+
+    /// How thick the part of the frame is that resizes the window.
+    fn border(&self) -> i32 {
+        let dpi = self.dpi();
+        // SAFETY: takes plain values.
+        unsafe {
+            GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi)
+                + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
+        }
+    }
+
+    pub fn is_maximised(&self) -> bool {
+        // SAFETY: takes a plain value.
+        unsafe { IsZoomed(self.0) }.as_bool()
+    }
+
+    /// Show an ordinary window where it is.
+    pub fn show(&self, maximised: bool) {
+        let how = if maximised {
+            SW_SHOWMAXIMIZED
+        } else {
+            SW_SHOWNORMAL
+        };
+        // SAFETY: takes plain values.
+        let _ = unsafe { ShowWindow(self.0, how) };
+    }
+
+    pub fn toggle_maximised(&self) {
+        let how = if self.is_maximised() {
+            SW_RESTORE
+        } else {
+            SW_MAXIMIZE
+        };
+        // SAFETY: takes plain values.
+        let _ = unsafe { ShowWindow(self.0, how) };
+    }
+
+    pub fn minimise(&self) {
+        // SAFETY: takes plain values.
+        let _ = unsafe { ShowWindow(self.0, SW_MINIMIZE) };
+    }
+
+    /// Bring the window back if it is minimised, then to the front.
+    pub fn bring_forward(&self) {
+        // SAFETY: takes plain values.
+        unsafe {
+            if IsIconic(self.0).as_bool() {
+                let _ = ShowWindow(self.0, SW_RESTORE);
+            }
+        }
+        self.focus();
+    }
+
+    /// Where the window is when it is neither maximised nor minimised.
+    pub fn normal_area(&self) -> Rect {
+        let mut p = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: `p` is a live local with its length set.
+        if unsafe { GetWindowPlacement(self.0, &mut p) }.is_err() {
+            return self.area();
+        }
+        let r = p.rcNormalPosition;
+        // Placements leave the taskbar out of the picture, so shift them back.
+        let shift = crate::monitor::all()
+            .iter()
+            .find(|m| {
+                m.area
+                    .contains(r.left.max(m.area.left), r.top.max(m.area.top))
+            })
+            .map_or((0, 0), |m| {
+                (m.work.left - m.area.left, m.work.top - m.area.top)
+            });
+        Rect {
+            left: r.left + shift.0,
+            top: r.top + shift.1,
+            right: r.right + shift.0,
+            bottom: r.bottom + shift.1,
+        }
+    }
+
+    /// Let the user move the window with the button they are already holding.
+    /// Returns when they let go.
+    pub fn drag_with_mouse(&self) {
+        // SAFETY: plain values. Windows runs its own message loop meanwhile.
+        unsafe {
+            let _ = ReleaseCapture();
+            SendMessageW(
+                self.0,
+                WM_NCLBUTTONDOWN,
+                Some(WPARAM(HTCAPTION as usize)),
+                Some(LPARAM(0)),
+            );
+        }
+    }
+
+    /// Close the window from its own thread, as its close button would.
+    pub fn close(&self) {
+        // SAFETY: a posted message with no pointers.
+        let _ = unsafe { PostMessageW(Some(self.0), WM_CLOSE, WPARAM(0), LPARAM(0)) };
+    }
+
+    /// Whether this window is the one the user is working in.
+    pub fn is_foreground(&self) -> bool {
+        // SAFETY: takes no arguments.
+        unsafe { GetForegroundWindow() == self.0 }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -677,43 +992,119 @@ impl Window {
         // SAFETY: takes plain values; the hotkey goes when the window does.
         unsafe { RegisterHotKey(Some(self.0), id, modifiers | MOD_NOREPEAT, key) }
     }
+}
 
-    /// Show a menu at the mouse and return what was chosen. `None` entries
-    /// become separators.
-    pub fn choose<T>(&self, mut rows: Vec<Option<(String, T)>>) -> Option<T> {
-        let labels: Vec<Option<&str>> = rows
+/// What happens while a menu is open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Modal {
+    Key(Key),
+    /// Sent about 30 times a second.
+    Tick,
+    /// The user clicked somewhere else or went to another program.
+    Left,
+}
+
+const MODAL_TICK_MS: u32 = 33;
+
+/// Run a small message loop for a menu, like the one Windows has for its own.
+///
+/// `owner` keeps the keyboard focus, so the menu's windows never need it. All
+/// keys go to `each`, which returns false to end the loop. `ours` says which
+/// windows belong to the menu.
+pub fn run_modal(
+    owner: &Window,
+    ours: impl Fn(&Window) -> bool,
+    mut each: impl FnMut(Modal) -> bool,
+) {
+    owner.focus();
+    // SAFETY: a timer without a window or callback only posts to this thread.
+    let timer = unsafe { SetTimer(None, 0, MODAL_TICK_MS, None) };
+    let pressed = || {
+        // SAFETY: takes plain values.
+        [VK_LBUTTON, VK_RBUTTON, VK_MBUTTON]
             .iter()
-            .map(|row| row.as_ref().map(|(text, _)| text.as_str()))
-            .collect();
-        let chosen = self.popup_menu(&labels)?;
-        Some(rows.swap_remove(chosen)?.1)
-    }
-
-    /// Show a menu at the mouse and return the chosen item's index.
-    /// `None` entries become separators.
-    pub fn popup_menu(&self, items: &[Option<&str>]) -> Option<usize> {
-        // SAFETY: the menu is owned here and destroyed before returning. Item
-        // text is copied by AppendMenuW, so it only has to live for the call.
-        unsafe {
-            let menu = CreatePopupMenu().ok()?;
-            for (i, item) in items.iter().enumerate() {
-                let _ = match item {
-                    // A lone "&" would otherwise underline the next letter.
-                    Some(text) => {
-                        let text = Wide::new(&text.replace('&', "&&"));
-                        AppendMenuW(menu, MF_STRING, i + 1, text.ptr())
-                    }
-                    None => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
-                };
-            }
-            let (x, y) = cursor();
-            // Without this the menu stays open when the user clicks elsewhere.
-            let _ = SetForegroundWindow(self.0);
-            let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN;
-            let chosen = TrackPopupMenu(menu, flags, x, y, None, self.0, None).0;
-            let _ = DestroyMenu(menu);
-            usize::try_from(chosen).ok()?.checked_sub(1)
+            .any(|k| unsafe { GetAsyncKeyState(i32::from(k.0)) } < 0)
+    };
+    // The click that opened the menu may still be going on.
+    let mut released = false;
+    let mut m = MSG::default();
+    loop {
+        // SAFETY: `m` is a live local.
+        if unsafe { GetMessageW(&mut m, None, 0, 0) }.0 <= 0 {
+            // Quitting. Pass it on to the loop outside this one.
+            quit();
+            break;
         }
+        let go_on = match m.message {
+            WM_KEYDOWN | WM_SYSKEYDOWN => match key(m.wParam.0) {
+                Some(key) => each(Modal::Key(key)),
+                None => true,
+            },
+            WM_CHAR | WM_SYSCHAR | WM_KEYUP | WM_SYSKEYUP => true,
+            WM_TIMER if m.hwnd.is_invalid() && m.wParam.0 == timer => {
+                let down = pressed();
+                released |= !down;
+                let (x, y) = cursor();
+                // SAFETY: takes a plain value.
+                let over = Window(unsafe { WindowFromPoint(POINT { x, y }) });
+                // Some windows, such as a taskbar, are clicked without ever
+                // becoming active, and another process does not tell us.
+                let left = !owner.is_foreground() || (released && down && !ours(&over));
+                each(if left { Modal::Left } else { Modal::Tick })
+            }
+            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_NCLBUTTONDOWN
+            | WM_NCRBUTTONDOWN
+                if !ours(&Window(m.hwnd)) =>
+            {
+                each(Modal::Left);
+                // A right click elsewhere opens the menu there instead.
+                if m.message == WM_RBUTTONDOWN {
+                    dispatch(&m);
+                }
+                false
+            }
+            _ => {
+                dispatch(&m);
+                true
+            }
+        };
+        if !go_on {
+            break;
+        }
+    }
+    // SAFETY: the timer was made above, on this thread.
+    let _ = unsafe { KillTimer(None, timer) };
+}
+
+/// Hand some bytes to a window of the named class in another Crate process,
+/// and let that process come to the front. False if there is no such window.
+pub fn send_to(class: &str, kind: usize, bytes: &[u8]) -> bool {
+    let class = Wide::new(class);
+    let data = COPYDATASTRUCT {
+        dwData: kind,
+        cbData: bytes.len() as u32,
+        lpData: bytes.as_ptr() as *mut _,
+    };
+    // SAFETY: `class` and `data` outlive the calls, and Windows copies the
+    // bytes for the other process.
+    unsafe {
+        let Ok(hwnd) = FindWindowW(class.ptr(), PCWSTR::null()) else {
+            return false;
+        };
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        let _ = AllowSetForegroundWindow(pid);
+        let mut answer = 0usize;
+        SendMessageTimeoutW(
+            hwnd,
+            WM_COPYDATA,
+            WPARAM(0),
+            LPARAM(&raw const data as isize),
+            SMTO_ABORTIFHUNG,
+            3_000,
+            Some(&mut answer),
+        );
+        answer != 0
     }
 }
 
@@ -771,6 +1162,10 @@ pub fn cursor() -> (i32, i32) {
 
 pub fn ctrl_held() -> bool {
     held(VK_CONTROL)
+}
+
+pub fn alt_held() -> bool {
+    held(VK_MENU)
 }
 
 pub fn shift_held() -> bool {

@@ -33,7 +33,7 @@ jobs:
         run: |
           Add-Type -Namespace Win32 -Name Shell -MemberDefinition '[DllImport("shell32.dll", CharSet=CharSet.Unicode)] public static extern uint ExtractIconExW(string file, int index, IntPtr large, IntPtr small, uint count);'
           $programs = Get-Item target/release/crate-*.exe
-          if ($programs.Count -ne 8) { throw "expected 8 programs, found $($programs.Count)" }
+          if ($programs.Count -ne 9) { throw "expected 9 programs, found $($programs.Count)" }
           foreach ($program in $programs) {
             $title = $program.VersionInfo.FileDescription
             $icons = [Win32.Shell]::ExtractIconExW($program.FullName, -1, 0, 0, 0)

@@ -6,17 +6,19 @@ pub const LAUNCHER_EXE: &str = "crate-launcher.exe";
 pub const DESKTOP_EXE: &str = "crate-desktop.exe";
 pub const INDEXER_EXE: &str = "crate-indexer.exe";
 pub const SETTINGS_EXE: &str = "crate-settings.exe";
+pub const FILES_EXE: &str = "crate-files.exe";
 pub const SETUP_EXE: &str = "crate-setup.exe";
 pub const PROBE_EXE: &str = "crate-probe.exe";
 
 /// Every executable that makes up an installation.
-pub const ALL_EXES: [&str; 8] = [
+pub const ALL_EXES: [&str; 9] = [
     SHELL_CORE_EXE,
     TASKBAR_EXE,
     LAUNCHER_EXE,
     DESKTOP_EXE,
     INDEXER_EXE,
     SETTINGS_EXE,
+    FILES_EXE,
     SETUP_EXE,
     PROBE_EXE,
 ];
@@ -44,6 +46,15 @@ pub const CORE_SINGLETON: &str = r"Local\Crate.ShellCore";
 /// Only one settings window may be open per session.
 pub const SETTINGS_SINGLETON: &str = r"Local\Crate.Settings";
 pub const SETTINGS_CLASS: &str = "Crate.Settings";
+/// Show this page in the settings window that is open already.
+pub const SETTINGS_PAGE: usize = 0x4352_5331;
+
+/// The file manager runs once per session and opens every window itself.
+pub const FILES_SINGLETON: &str = r"Local\Crate.Files";
+/// Its hidden window, which takes requests from later copies.
+pub const FILES_CONTROL_CLASS: &str = "Crate.FilesControl";
+/// Marks a request to the file manager: its arguments, one per line.
+pub const FILES_REQUEST: usize = 0x4352_4631;
 
 /// The per-user key that Winlogon reads to decide which shell to start.
 pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";

@@ -49,6 +49,10 @@ unsafe impl Send for Handle {}
 unsafe impl Sync for Handle {}
 
 impl Event {
+    pub(crate) fn raw(&self) -> HANDLE {
+        self.0.raw()
+    }
+
     pub fn unnamed() -> Result<Self> {
         // SAFETY: takes no pointers.
         let raw = unsafe { CreateEventW(None, true, false, None) }?;

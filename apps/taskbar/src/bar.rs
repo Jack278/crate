@@ -8,6 +8,7 @@ use crate_common::layout::{scale, BarLayout, Hit, Rect};
 use crate_common::names::{Mode, OPEN_START_MESSAGE, STOP_EVENT};
 use crate_common::settings::Edge;
 use crate_common::tray::{self, Area, Click};
+use crate_ui::menu::{Entry, Item};
 use crate_win::dragdrop::{DropTarget, Effect};
 use crate_win::draw::{glyph, Align, Canvas, Font, Painter};
 use crate_win::monitor::Monitor;
@@ -425,27 +426,36 @@ impl Bar {
         };
         enum Choice {
             Open(String),
+            Files,
             Settings,
             Leave,
             SignOut,
         }
-        let open =
-            |text: &str, target: &str| Some((text.to_string(), Choice::Open(target.to_string())));
-        let files = process::explorer_path();
+        let open = |text: &str, glyph, target: &str| {
+            Item::new(text, Choice::Open(target.to_string())).glyph(glyph)
+        };
         let rows = vec![
-            open("Files", &files.to_string_lossy()),
-            open("Terminal", "wt.exe"),
-            open("Task Manager", "taskmgr.exe"),
-            None,
-            open("Windows settings", "ms-settings:"),
-            Some(("Crate settings".into(), Choice::Settings)),
-            None,
-            Some((end.into(), Choice::Leave)),
-            Some(("Sign out".into(), Choice::SignOut)),
+            Item::new("Files", Choice::Files)
+                .glyph(glyph::FOLDER)
+                .keys("Win+E")
+                .into(),
+            open("Terminal", glyph::TERMINAL, "wt.exe").into(),
+            open("Task Manager", glyph::TASKS, "taskmgr.exe").into(),
+            Entry::Line,
+            open("Windows settings", glyph::SYSTEM, "ms-settings:").into(),
+            Item::new("Crate settings", Choice::Settings)
+                .glyph(glyph::SETTINGS)
+                .into(),
+            Entry::Line,
+            Item::new(end, Choice::Leave).glyph(glyph::UNDO).into(),
+            Item::new("Sign out", Choice::SignOut)
+                .glyph(glyph::SIGN_OUT)
+                .into(),
         ];
-        match window.choose(rows) {
+        match self.app.menu(window, rows) {
             // Opening things can block on disk and COM, so never do it here.
             Some(Choice::Open(target)) => detached(move || shell::open(&target)),
+            Some(Choice::Files) => detached(|| process::open_files(&[])),
             Some(Choice::Settings) => detached(|| process::open_settings("appearance")),
             Some(Choice::Leave) => {
                 // Without a watchdog there is nobody to tell, so just leave.
@@ -477,31 +487,36 @@ impl Bar {
         // Moving the mouse over the open menu must not bring the preview back.
         window.stop_timer(TIMER_PREVIEW);
         self.hide_preview();
-        let mut rows: Vec<Option<(String, Choice)>> = Vec::new();
+        let mut rows: Vec<Entry<Choice>> = Vec::new();
         for file in self.app.recent_files(&group.key) {
             let title = file.rsplit('\\').next().unwrap_or(&file).to_string();
-            rows.push(Some((title, Choice::File(file))));
+            let item = Item::new(title, Choice::File(file)).glyph(glyph::FILE);
+            rows.push(item.into());
         }
         if !rows.is_empty() {
-            rows.push(None);
+            rows.insert(0, Entry::Heading("Recent".into()));
+            rows.push(Entry::Line);
         }
-        rows.push(Some((self.app.app(&group.key).name, Choice::New)));
-        let pin = if group.pinned {
-            "Unpin from taskbar"
+        let name = self.app.app(&group.key).name;
+        let icon = self.app.icon(&group.key, group.windows.first().copied());
+        rows.push(Item::new(name, Choice::New).icon(icon).into());
+        let (pin, symbol) = if group.pinned {
+            ("Unpin from taskbar", glyph::UNPIN)
         } else {
-            "Pin to taskbar"
+            ("Pin to taskbar", glyph::PIN)
         };
-        rows.push(Some((pin.into(), Choice::Pin)));
+        rows.push(Item::new(pin, Choice::Pin).glyph(symbol).into());
         if !group.windows.is_empty() {
             let close = match group.windows.len() {
                 1 => "Close window",
                 _ => "Close all windows",
             };
-            rows.push(None);
-            rows.push(Some(("End task".into(), Choice::EndTask)));
-            rows.push(Some((close.into(), Choice::Close)));
+            let end = Item::new("End task", Choice::EndTask);
+            rows.push(Entry::Line);
+            rows.push(end.glyph(glyph::TASKS).danger().into());
+            rows.push(Item::new(close, Choice::Close).glyph(glyph::CLOSE).into());
         }
-        match window.choose(rows) {
+        match self.app.menu(window, rows) {
             Some(Choice::File(file)) => self.app.launch(&group.key, vec![file]),
             Some(Choice::New) => self.app.launch(&group.key, Vec::new()),
             Some(Choice::Pin) => self.app.set_pinned(&group.key, !group.pinned),
@@ -519,32 +534,42 @@ impl Bar {
             DoNotDisturb,
         }
         self.hide_preview();
-        let open = |text: &str, target| Some((text.to_string(), Choice::Open(target)));
-        let settings = |text: &str, page| Some((text.to_string(), Choice::Settings(page)));
+        let open = |text: &str, glyph, target| -> Entry<Choice> {
+            Item::new(text, Choice::Open(target)).glyph(glyph).into()
+        };
+        let settings = |text: &str, page| -> Entry<Choice> {
+            Item::new(text, Choice::Settings(page))
+                .glyph(glyph::SETTINGS)
+                .into()
+        };
         let rows = match hit {
             Some(Hit::Clock) => {
                 let quiet = self.app.notifications.borrow().do_not_disturb;
-                let quiet = if quiet {
-                    "Turn off do not disturb"
-                } else {
-                    "Turn on do not disturb"
-                };
                 vec![
+                    Item::new("Do not disturb", Choice::DoNotDisturb)
+                        .glyph(glyph::BELL)
+                        .tick(quiet)
+                        .into(),
+                    open(
+                        "Adjust date and time",
+                        glyph::CLOCK,
+                        "ms-settings:dateandtime",
+                    ),
+                    Entry::Line,
                     settings("Crate settings", "appearance"),
-                    None,
-                    open("Adjust date and time", "ms-settings:dateandtime"),
-                    Some((quiet.to_string(), Choice::DoNotDisturb)),
                 ]
             }
-            Some(Hit::Wifi) => vec![open("Network settings", "ms-settings:network")],
-            Some(Hit::Volume) => vec![open("Sound settings", "ms-settings:sound")],
+            Some(Hit::Wifi) => vec![open("Network settings", glyph::WIFI, "ms-settings:network")],
+            Some(Hit::Volume) => {
+                vec![open("Sound settings", glyph::VOLUME, "ms-settings:sound")]
+            }
             _ => vec![
-                open("Task Manager", "taskmgr.exe"),
-                None,
+                open("Task Manager", glyph::TASKS, "taskmgr.exe"),
+                Entry::Line,
                 settings("Taskbar settings", "taskbar"),
             ],
         };
-        match window.choose(rows) {
+        match self.app.menu(window, rows) {
             Some(Choice::Open(target)) => detached(move || shell::open(target)),
             Some(Choice::Settings(page)) => detached(move || process::open_settings(page)),
             Some(Choice::DoNotDisturb) => self.app.toggle_do_not_disturb(),

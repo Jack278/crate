@@ -3,8 +3,10 @@
 //! If the machine cannot do composition, windows fall back to a plain
 //! Direct2D window target. Everything above this module looks the same.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ops::Range;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate_common::layout::Rect;
@@ -83,8 +85,21 @@ pub enum Font {
     Large,
     /// The name of a page.
     Title,
+    /// Program text, where every character is equally wide.
+    Mono,
+    /// Symbols the size of small text.
+    SmallIcon,
     /// Windows 11's own symbol font. Use the constants in `glyph`.
     Icon,
+}
+
+/// How part of a `Canvas::rich` text differs from the rest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Style {
+    Bold,
+    Italic,
+    Mono,
+    Underline,
 }
 
 /// Characters in Segoe Fluent Icons, from Microsoft's published list.
@@ -116,6 +131,53 @@ pub mod glyph {
     pub const UPDATE: &str = "\u{E895}";
     pub const UNDO: &str = "\u{E7A7}";
     pub const NEXT: &str = "\u{E76C}";
+    pub const FORWARD: &str = "\u{E72A}";
+    pub const UPWARD: &str = "\u{E74A}";
+    pub const REFRESH: &str = "\u{E72C}";
+    pub const DOWN: &str = "\u{E70D}";
+    pub const ADD: &str = "\u{E710}";
+    pub const CUT: &str = "\u{E8C6}";
+    pub const COPY: &str = "\u{E8C8}";
+    pub const PASTE: &str = "\u{E77F}";
+    pub const DELETE: &str = "\u{E74D}";
+    pub const SORT: &str = "\u{E8CB}";
+    pub const VIEW: &str = "\u{E8A9}";
+    pub const LIST: &str = "\u{E8FD}";
+    pub const SELECT: &str = "\u{E762}";
+    pub const FILTER: &str = "\u{E71C}";
+    pub const TWO_PANES: &str = "\u{E89A}";
+    pub const PREVIEW: &str = "\u{E90D}";
+    pub const EYE: &str = "\u{E890}";
+    pub const MORE: &str = "\u{E712}";
+    pub const HOME: &str = "\u{E80F}";
+    pub const DRIVE: &str = "\u{EDA2}";
+    pub const TAG: &str = "\u{E8EC}";
+    pub const PIN: &str = "\u{E718}";
+    pub const UNPIN: &str = "\u{E77A}";
+    pub const ARCHIVE: &str = "\u{F012}";
+    pub const TERMINAL: &str = "\u{E756}";
+    pub const INFO: &str = "\u{E946}";
+    pub const OPEN_WITH: &str = "\u{E7AC}";
+    pub const NEW_WINDOW: &str = "\u{E78B}";
+    pub const NEW_FOLDER: &str = "\u{E8F4}";
+    pub const LINK: &str = "\u{E71B}";
+    pub const SHIELD: &str = "\u{E83D}";
+    pub const RESTART: &str = "\u{E777}";
+    pub const SLEEP: &str = "\u{E708}";
+    pub const SIGN_OUT: &str = "\u{F3B1}";
+    pub const EJECT: &str = "\u{F847}";
+    pub const MINIMISE: &str = "\u{E921}";
+    pub const MAXIMISE: &str = "\u{E922}";
+    pub const RESTORE: &str = "\u{E923}";
+    pub const SHUT: &str = "\u{E8BB}";
+    pub const SORT_UP: &str = "\u{E96D}";
+    pub const SORT_DOWN: &str = "\u{E96E}";
+    pub const TASKS: &str = "\u{E9D9}";
+    pub const REDO: &str = "\u{E7A6}";
+    pub const NETWORK: &str = "\u{E968}";
+    pub const RULES: &str = "\u{E9F5}";
+    pub const PERSON: &str = "\u{E77B}";
+    pub const SCREEN: &str = "\u{E7F4}";
 }
 
 /// The graphics card, shared by every window in the process.
@@ -160,12 +222,16 @@ impl Gpu {
     }
 }
 
-/// Shared by every window in a process.
-pub struct Factory {
+/// Shared by every window in a process. Clones are the same factory.
+#[derive(Clone)]
+pub struct Factory(Rc<Parts>);
+
+struct Parts {
     d2d: ID2D1Factory1,
     text: IDWriteFactory,
     gpu: RefCell<Option<Gpu>>,
     composited: bool,
+    formats: RefCell<HashMap<u32, Rc<Formats>>>,
 }
 
 impl Factory {
@@ -179,28 +245,40 @@ impl Factory {
             )
         };
         let gpu = Gpu::new(&d2d).ok();
-        Ok(Self {
+        Ok(Self(Rc::new(Parts {
             composited: gpu.is_some(),
             gpu: RefCell::new(gpu),
             d2d,
             text,
-        })
+            formats: RefCell::default(),
+        })))
+    }
+
+    /// The fonts for a screen of this sharpness, made once.
+    fn formats(&self, dpi: u32) -> Result<Rc<Formats>> {
+        if let Some(known) = self.0.formats.borrow().get(&dpi) {
+            return Ok(known.clone());
+        }
+        let made = Rc::new(Formats::new(&self.0.text, dpi as f32 / 96.0)?);
+        self.0.formats.borrow_mut().insert(dpi, made.clone());
+        Ok(made)
     }
 
     /// Whether windows should be created for DirectComposition.
     pub fn composited(&self) -> bool {
-        self.composited
+        self.0.composited
     }
 
     /// How large some text is, in pixels. Slower than `Canvas::width`, but works
     /// before there is a window to draw in.
     pub fn measure(&self, text: &str, font: Font, dpi: u32) -> Result<(i32, i32)> {
         let units: Vec<u16> = text.encode_utf16().collect();
-        let formats = Formats::new(&self.text, dpi as f32 / 96.0)?;
+        let formats = self.formats(dpi)?;
         let mut metrics = DWRITE_TEXT_METRICS::default();
         // SAFETY: the string is passed with its length and `metrics` is live.
         unsafe {
-            self.text
+            self.0
+                .text
                 .CreateTextLayout(&units, formats.get(font), 100_000.0, 10_000.0)?
                 .GetMetrics(&mut metrics)?;
         }
@@ -213,7 +291,7 @@ impl Factory {
     /// Forget the graphics device after it was lost, so the next canvas makes
     /// a new one.
     fn lose_device(&self) {
-        self.gpu.take();
+        self.0.gpu.take();
     }
 }
 
@@ -235,6 +313,8 @@ struct Formats {
     large: IDWriteTextFormat,
     title: IDWriteTextFormat,
     icon: IDWriteTextFormat,
+    mono: IDWriteTextFormat,
+    small_icon: IDWriteTextFormat,
 }
 
 impl Formats {
@@ -271,6 +351,8 @@ impl Formats {
             large: make(ui, DWRITE_FONT_WEIGHT_NORMAL, 20.0)?,
             title: make(ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 26.0)?,
             icon: make(w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, 16.0)?,
+            mono: make(w!("Consolas"), DWRITE_FONT_WEIGHT_NORMAL, 13.0)?,
+            small_icon: make(w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, 10.0)?,
         })
     }
 
@@ -282,6 +364,8 @@ impl Formats {
             Font::Large => &self.large,
             Font::Title => &self.title,
             Font::Icon => &self.icon,
+            Font::Mono => &self.mono,
+            Font::SmallIcon => &self.small_icon,
         }
     }
 }
@@ -290,10 +374,10 @@ impl Formats {
 pub struct Canvas {
     target: ID2D1RenderTarget,
     output: Output,
-    size: (i32, i32),
+    size: Cell<(i32, i32)>,
     window: Window,
     brush: ID2D1SolidColorBrush,
-    formats: Formats,
+    formats: Rc<Formats>,
     text: IDWriteFactory,
     images: RefCell<HashMap<u64, ID2D1Bitmap>>,
 }
@@ -312,6 +396,19 @@ const PIXELS: D2D1_PIXEL_FORMAT = D2D1_PIXEL_FORMAT {
     alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
 };
 
+/// The picture that a swap chain shows, as something to draw on.
+fn bitmap_for(context: &ID2D1DeviceContext, surface: &IDXGISurface) -> Result<ID2D1Bitmap1> {
+    let properties = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: PIXELS,
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+        ..Default::default()
+    };
+    // SAFETY: `properties` is a live local and both objects share a device.
+    unsafe { context.CreateBitmapFromDxgiSurface(surface, Some(&properties)) }
+}
+
 impl Canvas {
     pub fn new(factory: &Factory, window: &Window, dpi: u32) -> Result<Self> {
         let size = window.client_size();
@@ -329,11 +426,11 @@ impl Canvas {
         Ok(Self {
             target,
             output,
-            size,
+            size: Cell::new(size),
             window: *window,
             brush,
-            formats: Formats::new(&factory.text, dpi as f32 / 96.0)?,
-            text: factory.text.clone(),
+            formats: factory.formats(dpi)?,
+            text: factory.0.text.clone(),
             images: RefCell::default(),
         })
     }
@@ -345,7 +442,7 @@ impl Canvas {
     ) -> Result<(ID2D1RenderTarget, Output)> {
         // SAFETY: both structures are live locals.
         let target = unsafe {
-            factory.d2d.CreateHwndRenderTarget(
+            factory.0.d2d.CreateHwndRenderTarget(
                 // 96 DPI makes one Direct2D unit equal one pixel.
                 &D2D1_RENDER_TARGET_PROPERTIES {
                     dpiX: 96.0,
@@ -370,9 +467,9 @@ impl Canvas {
         window: &Window,
         (width, height): (i32, i32),
     ) -> Result<(ID2D1RenderTarget, Output)> {
-        let mut gpu = factory.gpu.borrow_mut();
+        let mut gpu = factory.0.gpu.borrow_mut();
         if gpu.is_none() {
-            *gpu = Some(Gpu::new(&factory.d2d)?);
+            *gpu = Some(Gpu::new(&factory.0.d2d)?);
         }
         let Some(gpu) = gpu.as_ref() else {
             return Err(crate::Error::from_thread());
@@ -392,13 +489,6 @@ impl Canvas {
             AlphaMode: DXGI_ALPHA_MODE_PREMULTIPLIED,
             ..Default::default()
         };
-        let properties = D2D1_BITMAP_PROPERTIES1 {
-            pixelFormat: PIXELS,
-            dpiX: 96.0,
-            dpiY: 96.0,
-            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            ..Default::default()
-        };
         // SAFETY: all pointers are to live locals, every interface comes from
         // the same device, and the window belongs to this thread.
         unsafe {
@@ -409,8 +499,7 @@ impl Canvas {
                 .device
                 .CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
             let surface: IDXGISurface = chain.GetBuffer(0)?;
-            let bitmap = context.CreateBitmapFromDxgiSurface(&surface, Some(&properties))?;
-            context.SetTarget(&bitmap);
+            context.SetTarget(&bitmap_for(&context, &surface)?);
             context.SetDpi(96.0, 96.0);
             // ClearType needs an opaque surface, which this is not.
             context.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
@@ -431,6 +520,30 @@ impl Canvas {
         }
     }
 
+    /// Fit the window's new size.
+    fn resize(&self, (width, height): (i32, i32)) -> Result<()> {
+        let (width, height) = (width.max(1) as u32, height.max(1) as u32);
+        // SAFETY: nothing is being drawn. The old bitmap is let go before the
+        // buffers behind it change, as DXGI requires.
+        unsafe {
+            match &self.output {
+                Output::Window => {
+                    let target: ID2D1HwndRenderTarget = self.target.cast()?;
+                    target.Resize(&D2D_SIZE_U { width, height })
+                }
+                Output::Composition { chain, .. } => {
+                    let context: ID2D1DeviceContext = self.target.cast()?;
+                    context.SetTarget(None);
+                    let flags = DXGI_SWAP_CHAIN_FLAG(0);
+                    chain.ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, flags)?;
+                    let surface: IDXGISurface = chain.GetBuffer(0)?;
+                    context.SetTarget(&bitmap_for(&context, &surface)?);
+                    Ok(())
+                }
+            }
+        }
+    }
+
     /// Draw one frame. `Ok(false)` means this canvas no longer fits the window
     /// or lost its graphics device: throw it out, make a new one, draw again.
     pub fn frame(
@@ -439,8 +552,14 @@ impl Canvas {
         background: Colour,
         draw: impl FnOnce(&Self),
     ) -> Result<bool> {
-        if self.window.client_size() != self.size {
-            return Ok(false);
+        let size = self.window.client_size();
+        if size != self.size.get() {
+            // Keeping the canvas keeps its pictures, so dragging the edge of a
+            // window stays smooth.
+            if self.resize(size).is_err() {
+                return Ok(false);
+            }
+            self.size.set(size);
         }
         // SAFETY: BeginDraw and EndDraw are always paired, and `draw` can only
         // reach the drawing methods below.
@@ -613,6 +732,61 @@ impl Canvas {
                 D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
             );
         }
+    }
+
+    /// Wrapped text with some parts in another style. Ranges count UTF-16
+    /// units. Returns the height, and draws nothing if `colour` is `None`.
+    pub fn rich(
+        &self,
+        text: &str,
+        styles: &[(Range<usize>, Style)],
+        (left, top, width): (i32, i32, i32),
+        font: Font,
+        colour: Option<Colour>,
+    ) -> i32 {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: only reachable between BeginDraw and EndDraw. The layout is
+        // private to this call, and the strings and `metrics` are live.
+        unsafe {
+            let Ok(layout) = self.text.CreateTextLayout(
+                &units,
+                self.formats.get(font),
+                width.max(1) as f32,
+                1_000_000.0,
+            ) else {
+                return 0;
+            };
+            let _ = layout.SetWordWrapping(DWRITE_WORD_WRAPPING_EMERGENCY_BREAK);
+            let _ = layout.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+            let _ = layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            for (range, style) in styles {
+                let range = DWRITE_TEXT_RANGE {
+                    startPosition: range.start as u32,
+                    length: range.len() as u32,
+                };
+                let _ = match style {
+                    Style::Bold => layout.SetFontWeight(DWRITE_FONT_WEIGHT_SEMI_BOLD, range),
+                    Style::Italic => layout.SetFontStyle(DWRITE_FONT_STYLE_ITALIC, range),
+                    Style::Mono => layout.SetFontFamilyName(w!("Consolas"), range),
+                    Style::Underline => layout.SetUnderline(true, range),
+                };
+            }
+            let _ = layout.GetMetrics(&mut metrics);
+            if let Some(colour) = colour {
+                self.brush.SetColor(&colour.d2d());
+                self.target.DrawTextLayout(
+                    windows_numerics::Vector2 {
+                        x: left as f32,
+                        y: top as f32,
+                    },
+                    &layout,
+                    &self.brush,
+                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+                );
+            }
+        }
+        metrics.height.ceil() as i32
     }
 
     /// How wide `text` is, counting spaces at the end.

@@ -9,6 +9,7 @@ members = [
     "apps/taskbar",
     "apps/launcher",
     "apps/desktop",
+    "apps/files",
     "apps/indexer",
     "apps/settings",
     "tools/setup",
