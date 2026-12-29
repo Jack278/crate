@@ -201,3 +201,39 @@ pub fn value_names(hive: Hive, path: &str) -> Vec<String> {
     let _ = unsafe { RegCloseKey(key) };
     names
 }
+
+/// The names of every key inside a key. Empty if it does not exist.
+pub fn key_names(hive: Hive, path: &str) -> Vec<String> {
+    let path = Wide::new(path);
+    let mut key = HKEY::default();
+    // SAFETY: `key` is a live out pointer, closed below on every path.
+    if unsafe { RegOpenKeyExW(hive.key(), path.ptr(), None, KEY_READ, &mut key) }.is_err() {
+        return Vec::new();
+    }
+    let mut names = Vec::new();
+    // Key names are at most 255 characters.
+    let mut buffer = [0u16; 256];
+    for index in 0.. {
+        let mut len = buffer.len() as u32;
+        // SAFETY: `len` holds the capacity on entry and the length on return.
+        let status = unsafe {
+            RegEnumKeyExW(
+                key,
+                index,
+                Some(PWSTR(buffer.as_mut_ptr())),
+                &mut len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if status == ERROR_NO_MORE_ITEMS || status.is_err() {
+            break;
+        }
+        names.push(from_wide(&buffer[..len as usize]));
+    }
+    // SAFETY: we own `key` and do not use it again.
+    let _ = unsafe { RegCloseKey(key) };
+    names
+}

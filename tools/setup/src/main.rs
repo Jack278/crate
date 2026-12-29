@@ -22,9 +22,11 @@ mod imp {
     use std::process::ExitCode;
 
     use crate_common::names::*;
+    use crate_common::store::Store;
     use crate_common::vm::looks_virtual;
     use crate_win::registry::{self, Hive};
-    use crate_win::{explorer, process, service, session, window};
+    use crate_win::sync::Singleton;
+    use crate_win::{apps, com, explorer, import, process, service, session, window};
 
     const USAGE: &str = "\
 crate-setup: use Crate as your Windows shell
@@ -32,6 +34,9 @@ crate-setup: use Crate as your Windows shell
   crate-setup status       Show which shell is active. Changes nothing.
   crate-setup install      Use Crate from your next sign-in.
   crate-setup uninstall    Go back to Explorer from your next sign-in.
+  crate-setup import       Copy your pins, tray icons and alignment from the
+                           Windows taskbar and Start again. The first install
+                           does this by itself. Replaces what Crate has now.
 
 These two need a prompt that runs as administrator:
 
@@ -54,6 +59,7 @@ If you are ever stuck without a taskbar:
             Some("status") => status(),
             Some("install") => install(args.iter().any(|a| a == "--allow-physical")),
             Some("uninstall") => uninstall(),
+            Some("import") => import_again(),
             Some("install-indexer") => install_indexer(),
             Some("uninstall-indexer") => uninstall_indexer(),
             _ => {
@@ -134,12 +140,70 @@ If you are ever stuck without a taskbar:
                 println!("Other programs will still open folders in Explorer: {e}");
             }
         }
+        import_from_windows(false, &target.join(FILES_EXE));
         // Last, so a failed copy can never leave a shell setting that points
         // at a missing file.
         session::set_crate_shell(&target.join(SHELL_CORE_EXE)).map_err(|e| e.to_string())?;
         println!("Crate will start at your next sign-in.");
         println!("To get Explorer back at any time, press Ctrl+Alt+Shift+E.");
         Ok(())
+    }
+
+    fn import_again() -> Outcome {
+        // The taskbar and Start would write their own lists over the new ones.
+        match Singleton::acquire(CORE_SINGLETON) {
+            Ok(Some(_)) => {}
+            _ => return Err("close Crate first with Ctrl+Alt+Shift+E, then run this again".into()),
+        }
+        let files = process::sibling(FILES_EXE).map_err(|e| e.to_string())?;
+        import_from_windows(true, &files);
+        Ok(())
+    }
+
+    /// Start with what the user pinned and arranged in Windows. Lists that
+    /// Crate has already are only replaced if asked. Nothing here is worth
+    /// failing an installation for, so problems are only printed.
+    fn import_from_windows(replace: bool, files: &Path) {
+        let store = |name| Store::new(session::data_dir(), name);
+        let wanted = |name| replace || !store(name).exists();
+        let save = |name, what: &str, lines: Vec<String>| {
+            if lines.is_empty() {
+                return println!("Found no {what} to copy from Windows.");
+            }
+            match store(name).save(&lines) {
+                Ok(()) => println!("Copied from Windows: {} {what}.", lines.len()),
+                Err(e) => println!("Could not copy your {what}: {e}"),
+            }
+        };
+        if wanted(SETTINGS) {
+            let mut settings = session::settings();
+            settings.bar_icons = import::taskbar_alignment();
+            match session::save_settings(&settings) {
+                Ok(()) => println!("Copied from Windows: the alignment of the taskbar."),
+                Err(e) => println!("Could not copy the alignment of the taskbar: {e}"),
+            }
+        }
+        if wanted(TRAY) {
+            save(TRAY, "tray icon positions", import::tray_icons());
+        }
+        if !wanted(TASKBAR_PINS) && !wanted(START_PINS) {
+            return;
+        }
+        let Ok(_com) = com::Com::for_shell() else {
+            return println!("Could not copy your pinned apps.");
+        };
+        let apps = apps::installed();
+        if wanted(TASKBAR_PINS) {
+            let takes_folders = session::settings().files.take_folders;
+            let pins = import::taskbar_pins(&apps, takes_folders.then_some(files));
+            save(TASKBAR_PINS, "taskbar pins", pins);
+        }
+        if wanted(START_PINS) {
+            match import::start_pins(&apps) {
+                Ok(pins) => save(START_PINS, "Start pins", pins),
+                Err(e) => println!("Could not copy your Start pins: {e}"),
+            }
+        }
     }
 
     /// Show Crate, with its icon, under Installed apps in Settings.

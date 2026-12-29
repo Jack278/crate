@@ -9,7 +9,7 @@ use std::time::Instant;
 use crate_common::files::entry::{Entry, Extra};
 use crate_common::files::filter::{Context, Filter};
 use crate_common::files::flow::Flow;
-use crate_common::files::place::Place;
+use crate_common::files::place::{is_server, Place};
 use crate_common::files::sort::{arrange, Facts, Group, GroupBy, Order, SortBy};
 use crate_common::files::views::{Shown, View};
 use crate_common::layout::{scale, Rect};
@@ -232,6 +232,15 @@ impl Pane {
         self.shown = (0..self.entries.len()).collect();
         if let Some(focus) = focus {
             self.focus = self.entries.iter().position(|e| self.key(e) == focus);
+        }
+    }
+
+    /// Shows computers, or what one of them shares.
+    pub fn on_network(&self) -> bool {
+        match &self.place {
+            Place::Network => true,
+            Place::Folder(path) => is_server(path),
+            _ => false,
         }
     }
 
@@ -534,6 +543,8 @@ pub fn usual_look(place: &Place, s: &Files) -> Shown {
     };
     let view = match place {
         Place::RecycleBin | Place::Search { .. } | Place::Zip { .. } => View::Details,
+        Place::Network => View::Tiles,
+        Place::Folder(path) if is_server(path) => View::Tiles,
         _ => s.view,
     };
     Shown {

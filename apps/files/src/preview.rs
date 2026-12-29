@@ -6,10 +6,13 @@ use std::rc::Rc;
 use crate_common::files::entry::{size_text, thousands, Entry, Extra, Kind};
 use crate_common::files::markdown::{self, Block};
 use crate_common::layout::{scale, Rect};
-use crate_win::draw::{glyph, Align, Canvas, Font, Image, Style};
+use crate_win::draw::{glyph, Align, Canvas, Colour, Font, Image, Style};
 use crate_win::folders::{self, Contents};
 use crate_win::icons;
+use crate_win::media::{time_text, Player};
 use crate_win::theme::Theme;
+
+use crate::chrome::MediaPart;
 
 /// More than this would only make scrolling slower, not help anyone.
 const MOST_TEXT: u64 = 512 << 10;
@@ -74,6 +77,10 @@ pub struct Shown {
     pub contents: Option<Contents>,
     pub kind: String,
     pub scroll: Cell<i32>,
+    /// An audio or video file that is really there.
+    pub playable: bool,
+    /// Made when the user first presses play.
+    pub player: Option<Player>,
     /// The height of everything, as last drawn.
     height: Cell<i32>,
     /// How tall each Markdown block is for one width.
@@ -101,7 +108,7 @@ impl From<Content> for Loaded {
 impl Shown {
     pub fn new(entry: Entry, path: String) -> Shown {
         let kind = match entry.extra.as_deref() {
-            Some(Extra::Drive { kind, .. }) => (*kind).to_string(),
+            Some(Extra::Drive { kind, .. } | Extra::Network(kind)) => (*kind).to_string(),
             _ => icons::type_name(&entry.extension(), entry.is_folder()),
         };
         Shown {
@@ -111,6 +118,8 @@ impl Shown {
             contents: None,
             kind,
             scroll: Cell::new(0),
+            playable: false,
+            player: None,
             height: Cell::new(0),
             blocks: RefCell::default(),
         }
@@ -158,7 +167,119 @@ impl Shown {
     }
 
     /// Draw the contents alone.
-    pub fn draw(&self, c: &Canvas, t: &Theme, dpi: u32, area: Rect, icon: Option<Rc<Image>>) {
+    pub fn draw(
+        &self,
+        c: &Canvas,
+        t: &Theme,
+        dpi: u32,
+        area: Rect,
+        icon: Option<Rc<Image>>,
+        media: MediaLook,
+    ) {
+        if !self.playable {
+            return self.still(c, t, dpi, area, icon);
+        }
+        let controls = Controls::new(area, dpi);
+        let film = self.player.as_ref().and_then(|p| p.picture());
+        match film {
+            Some(film) => c.film(&film, fitted(&film, controls.screen)),
+            None => self.still(c, t, dpi, controls.screen, icon),
+        }
+        self.controls(c, t, dpi, &controls, media);
+    }
+
+    fn controls(&self, c: &Canvas, t: &Theme, dpi: u32, at: &Controls, media: MediaLook) {
+        let px = |v| scale(v, dpi);
+        let player = self.player.as_ref();
+        let playing = player.is_some_and(Player::playing);
+        let failed = player.is_some_and(Player::failed);
+        let symbol = if playing { glyph::PAUSE } else { glyph::PLAY };
+        if failed {
+            let words = Rect {
+                top: at.screen.bottom - px(26),
+                ..at.screen
+            };
+            c.fill(words, px(5) as f32, t.panel);
+            let text = "Windows cannot play this file";
+            c.text(text, words, Align::Centre, Font::Small, t.danger);
+        } else if !playing {
+            // Says that this is more than a picture.
+            let size = px(52).min(at.screen.height()).min(at.screen.width());
+            let left = at.screen.left + (at.screen.width() - size) / 2;
+            let top = at.screen.top + (at.screen.height() - size) / 2;
+            let disc = Rect {
+                left,
+                top,
+                right: left + size,
+                bottom: top + size,
+            };
+            let hot = media.hot == Some(MediaPart::Screen);
+            let shade = Colour(0x000000, if hot { 0.75 } else { 0.55 });
+            c.fill(disc, size as f32 / 2.0, shade);
+            c.text(
+                symbol,
+                disc,
+                Align::Centre,
+                Font::Icon,
+                Colour(0xffffff, 1.0),
+            );
+        }
+        let sound = if media.muted {
+            glyph::MUTE
+        } else {
+            glyph::VOLUME
+        };
+        for (area, part, symbol) in [
+            (at.play, MediaPart::Play, symbol),
+            (at.mute, MediaPart::Mute, sound),
+        ] {
+            if media.hot == Some(part) {
+                c.fill(area, px(5) as f32, t.hover);
+            }
+            c.text(symbol, area, Align::Centre, Font::Icon, t.text);
+        }
+        let (position, length) = match player {
+            Some(p) => (p.position(), p.length()),
+            None => (0.0, None),
+        };
+        let part = length.map_or(0.0, |l| (position / l).clamp(0.0, 1.0));
+        let middle = (at.track.top + at.track.bottom) / 2;
+        let line = Rect {
+            top: middle - px(2),
+            bottom: middle + px(2),
+            ..at.track
+        };
+        let done = Rect {
+            right: line.left + (f64::from(line.width()) * part) as i32,
+            ..line
+        };
+        c.fill(line, px(2) as f32, t.active);
+        c.fill(done, px(2) as f32, t.accent);
+        if length.is_some() {
+            let half = px(if media.hot == Some(MediaPart::Track) {
+                7
+            } else {
+                5
+            });
+            let knob = Rect {
+                left: done.right - half,
+                top: middle - half,
+                right: done.right + half,
+                bottom: middle + half,
+            };
+            c.fill(knob, half as f32, t.accent);
+        }
+        if at.time.width() > 0 {
+            let text = match length {
+                Some(length) => format!("{} / {}", time_text(position), time_text(length)),
+                None => time_text(position),
+            };
+            c.text(&text, at.time, Align::Right, Font::Small, t.muted);
+        }
+    }
+
+    /// Everything that does not move.
+    fn still(&self, c: &Canvas, t: &Theme, dpi: u32, area: Rect, icon: Option<Rc<Image>>) {
         let px = |v| scale(v, dpi);
         match &self.content {
             Some(Loaded::Picture(image, _)) => {
@@ -238,8 +359,79 @@ impl Shown {
     }
 }
 
+/// What the controls of audio and video look like right now.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MediaLook {
+    pub hot: Option<MediaPart>,
+    pub muted: bool,
+}
+
+/// Where the controls of audio and video are. Used for drawing and for clicks.
+pub struct Controls {
+    pub screen: Rect,
+    pub play: Rect,
+    pub track: Rect,
+    pub time: Rect,
+    pub mute: Rect,
+}
+
+impl Controls {
+    pub fn new(area: Rect, dpi: u32) -> Controls {
+        let px = |v| scale(v, dpi);
+        let top = (area.bottom - px(36)).max(area.top);
+        let row = |left: i32, right: i32| Rect {
+            left,
+            top: top + px(4),
+            right: right.max(left),
+            bottom: area.bottom,
+        };
+        let play = row(area.left, area.left + px(34));
+        let mute = row(area.right - px(34), area.right);
+        let words = if area.width() < px(220) { 0 } else { px(94) };
+        let time = row(mute.left - px(4) - words, mute.left - px(4));
+        Controls {
+            screen: Rect {
+                bottom: top,
+                ..area
+            },
+            track: row(play.right + px(10), time.left - px(8)),
+            play,
+            time,
+            mute,
+        }
+    }
+
+    pub fn at(&self, x: i32, y: i32) -> Option<MediaPart> {
+        // The track is thin, so its ends may be missed by a little.
+        let track = Rect {
+            left: self.track.left - 6,
+            right: self.track.right + 6,
+            ..self.track
+        };
+        [
+            (self.play, MediaPart::Play),
+            (self.mute, MediaPart::Mute),
+            (track, MediaPart::Track),
+            (self.screen, MediaPart::Screen),
+        ]
+        .into_iter()
+        .find(|(area, _)| area.contains(x, y))
+        .map(|(_, part)| part)
+    }
+
+    /// How far along the track the mouse is, from 0 to 1.
+    pub fn along(&self, x: i32) -> f64 {
+        let part = f64::from(x - self.track.left) / f64::from(self.track.width().max(1));
+        part.clamp(0.0, 1.0)
+    }
+}
+
 /// A picture as large as it fits, but never blurred up a lot.
 pub fn picture(c: &Canvas, image: &Image, area: Rect) {
+    c.image(image, fitted(image, area), 1.0);
+}
+
+fn fitted(image: &Image, area: Rect) -> Rect {
     let (w, h) = (
         f64::from(image.width.max(1)),
         f64::from(image.height.max(1)),
@@ -249,13 +441,12 @@ pub fn picture(c: &Canvas, image: &Image, area: Rect) {
     let (w, h) = ((w * fit) as i32, (h * fit) as i32);
     let left = area.left + (area.width() - w) / 2;
     let top = area.top + (area.height() - h) / 2;
-    let place = Rect {
+    Rect {
         left,
         top,
         right: left + w,
         bottom: top + h,
-    };
-    c.image(image, place, 1.0);
+    }
 }
 
 /// Draw or only measure one block. Returns its height.
@@ -373,5 +564,36 @@ pub fn symbol(entry: &Entry) -> &'static str {
         glyph::FOLDER
     } else {
         glyph::FILE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_can_all_be_reached() {
+        for width in [120, 276, 1100] {
+            let area = Rect {
+                left: 10,
+                top: 20,
+                right: 10 + width,
+                bottom: 320,
+            };
+            let at = Controls::new(area, 96);
+            let middle = |r: Rect| ((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+            for (part, r) in [
+                (MediaPart::Screen, at.screen),
+                (MediaPart::Play, at.play),
+                (MediaPart::Track, at.track),
+                (MediaPart::Mute, at.mute),
+            ] {
+                let (x, y) = middle(r);
+                assert_eq!(at.at(x, y), Some(part), "{width}");
+            }
+            assert_eq!(at.at(0, 0), None);
+            assert_eq!(at.along(at.track.left - 50), 0.0);
+            assert_eq!(at.along(at.track.right + 50), 1.0);
+        }
     }
 }

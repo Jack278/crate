@@ -149,7 +149,7 @@ fn run(log: Log) -> Result<()> {
     let sharpest = monitors.iter().map(|m| m.dpi).max().unwrap_or(96);
     let (mail, updates) = mailbox(control.poster(), POST_MAIL);
     let store = |name| Store::new(session::data_dir(), name);
-    let (pin_store, tray_store) = (store(TASKBAR_PINS), store("tray"));
+    let (pin_store, tray_store) = (store(TASKBAR_PINS), store(TRAY));
     let dnd_store = store("do-not-disturb");
     let (audio_mail, wifi_mail, toast_mail) = (mail.clone(), mail.clone(), mail.clone());
 
@@ -617,10 +617,10 @@ impl App {
             return;
         }
         let id = match key {
-            IconKey::Guid(g) => g.iter().map(|b| format!("{b:02x}")).collect(),
+            IconKey::Guid(g) => tray::guid_id(&g),
             IconKey::Window { .. } => {
                 let program = shell::tray_owner_program(owner).unwrap_or_default();
-                format!("{program}|{uid}")
+                tray::window_id(&program, uid)
             }
         };
         pictures.push(TrayPicture {

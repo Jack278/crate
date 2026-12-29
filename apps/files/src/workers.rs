@@ -18,6 +18,7 @@ use crate_win::draw::Image;
 use crate_win::files::{self, Change, Operation};
 use crate_win::folders::{self, Contents};
 use crate_win::icons;
+use crate_win::network;
 use crate_win::window::Poster;
 
 use crate::preview::{self, Content};
@@ -85,11 +86,17 @@ impl Post {
 /// What the file system said, in words.
 fn explain(e: &std::io::Error) -> String {
     use std::io::ErrorKind as K;
+    // What Windows says when nobody answers: no such name, path or route.
+    if let Some(51 | 53 | 64 | 67 | 1203 | 1222 | 1231 | 1232) = e.raw_os_error() {
+        return "This cannot be reached on the network. Is the computer on, and is the name right?"
+            .into();
+    }
     match e.kind() {
         K::NotFound => "This folder is not there any more".into(),
         K::PermissionDenied => "You do not have permission to open this folder".into(),
         K::InvalidData => "This archive cannot be read".into(),
         _ => match e.raw_os_error() {
+            Some(1326 | 86) => "The name or password was not right".into(),
             Some(21) => "The drive is not ready. Is there a disk in it?".into(),
             _ => format!("This folder cannot be opened. {e}"),
         },
@@ -131,12 +138,25 @@ pub fn list(post: &Post, wish: Wish) {
         };
         match &wish.place {
             Place::Home => home(&wish, send),
+            Place::Network => {
+                let _com = Com::for_shell();
+                send(
+                    network::computers(|known| send(known.to_vec(), false)),
+                    true,
+                );
+            }
             Place::Folder(path) => {
                 let partly = |entries: &[Entry]| {
                     send(entries.to_vec(), false);
                     !wish.stop.load(Ordering::Relaxed)
                 };
-                match folders::read(path, partly) {
+                let read = match folders::read(path, partly) {
+                    Err(e) if network::wants_sign_in(path, &e) && network::sign_in(path) => {
+                        folders::read(path, partly)
+                    }
+                    read => read,
+                };
+                match read {
                     Ok(entries) => send(entries, true),
                     Err(e) => fail(e),
                 }
@@ -238,6 +258,10 @@ pub enum IconKey {
         folder: bool,
         size: i32,
     },
+    Network {
+        computer: bool,
+        size: i32,
+    },
     File {
         path: String,
         modified: u64,
@@ -247,6 +271,10 @@ pub enum IconKey {
 
 impl IconKey {
     pub fn of_type(entry: &Entry, size: i32) -> IconKey {
+        if let Some(kind) = entry.network_kind() {
+            let computer = kind == "Computer";
+            return IconKey::Network { computer, size };
+        }
         IconKey::Type {
             ending: entry.extension(),
             folder: entry.is_folder(),
@@ -256,6 +284,10 @@ impl IconKey {
 
     /// The key for a picture of this very file, if it can have one.
     pub fn own(entry: &Entry, path: impl FnOnce() -> String, size: i32) -> Option<IconKey> {
+        // Asking a computer for its picture could take seconds.
+        if entry.network_kind().is_some() {
+            return None;
+        }
         let large = size >= 40;
         let own = if entry.is_folder() {
             // Folders with a picture of their own are marked like this.
@@ -287,6 +319,7 @@ impl IconKey {
                 folder,
                 size,
             } => icons::for_type(ending, *folder, *size),
+            IconKey::Network { computer, size } => icons::for_network(*computer, *size),
             IconKey::File { path, size, .. } => icons::from_path(path, *size, *size >= 40),
         }
     }
@@ -381,7 +414,7 @@ impl Icons {
         };
         let bytes = self.bytes.get() + (image.width * image.height * 4) as usize;
         if bytes > MOST_BYTES {
-            known.retain(|key, _| matches!(key, IconKey::Type { .. }));
+            known.retain(|key, _| !matches!(key, IconKey::File { .. }));
             self.bytes.set(0);
         } else {
             self.bytes.set(bytes);

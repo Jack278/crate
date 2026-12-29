@@ -18,14 +18,16 @@ use crate_ui::form;
 use crate_win::draw::{glyph, Colour, Font, Painter};
 use crate_win::files::{Change, Operation, Watch};
 use crate_win::folders::{self, Contents};
+use crate_win::media::Player;
 use crate_win::window::{self, Kind, OwnedWindow, Window};
 use crate_win::{clipboard, dragdrop, Result};
 
 use crate::app::{written_out, After, App};
-use crate::chrome::{Chrome, Hit, SideRow, Wish};
+use crate::chrome::{Chrome, Hit, MediaPart, SideRow, Wish};
 use crate::command::place_of;
+use crate::paint;
 use crate::pane::{usual_look, Pane};
-use crate::preview::{self, Content};
+use crate::preview::{self, Content, Controls};
 use crate::workers::{self, Work};
 
 pub const FILES_CLASS: &str = "Crate.Files";
@@ -35,6 +37,7 @@ pub const TIMER_PREVIEW: usize = 2;
 pub const TIMER_SPRING: usize = 3;
 pub const TIMER_BAND: usize = 4;
 pub const TIMER_MESSAGE: usize = 5;
+pub const TIMER_MEDIA: usize = 6;
 
 pub struct Tab {
     /// One or two.
@@ -98,6 +101,8 @@ pub enum Press {
     SideEdge,
     PreviewEdge,
     Split,
+    /// Moving along an audio or video file.
+    Seek,
     Column {
         by: SortBy,
         right: i32,
@@ -123,6 +128,8 @@ pub struct State {
     /// The preview fills the window instead of the side.
     pub peek: bool,
     preview_run: u64,
+    /// Look for new pictures this many more times, though nothing plays.
+    settling: u32,
     /// Letters typed to find a name, and when the last one came.
     pub typed: Option<(String, Instant)>,
     /// Something the user should know, and whether it is a problem.
@@ -202,6 +209,7 @@ impl Frame {
                 preview: None,
                 peek: false,
                 preview_run: 0,
+                settling: 0,
                 typed: None,
                 message: None,
                 drop_at: None,
@@ -256,6 +264,7 @@ impl Frame {
             state.tabs.clear();
             all
         };
+        self.stop_media();
         self.app.closed(self, places);
         self.accepts.take();
         // Destroys the window, which still sends it messages.
@@ -270,6 +279,7 @@ impl Frame {
             .frames
             .borrow_mut()
             .retain(|f| !Rc::ptr_eq(f, self));
+        self.stop_media();
         self.accepts.take();
         let window = self.owned.take();
         drop(window);
@@ -656,7 +666,7 @@ impl Frame {
             pane.stale = false;
             pane.problem = None;
             if pane.watch.is_none() {
-                if let Place::Folder(path) = &pane.place {
+                if let Some(path) = pane.place.folder() {
                     let poster = self.app.control().poster();
                     pane.watch = Watch::new(path, poster, id as usize).ok();
                 }
@@ -858,6 +868,7 @@ impl Frame {
             let panes = state.tabs.iter().flat_map(|t| &t.panes);
             let affected = |p: &&Pane| match &p.place {
                 Place::Home | Place::RecycleBin | Place::Tag(_) => true,
+                Place::Network => false,
                 Place::Search { root, .. } => changes
                     .iter()
                     .any(|c| is_within(&c.from, root) || is_within(&c.to, root)),
@@ -1019,6 +1030,7 @@ impl Frame {
         if self.app.preview.get() || peek {
             self.window().start_timer(TIMER_PREVIEW, 50, 10);
         } else {
+            self.stop_media();
             self.state.borrow_mut().preview = None;
         }
     }
@@ -1026,6 +1038,8 @@ impl Frame {
     pub fn load_preview(&self) {
         self.window().stop_timer(TIMER_PREVIEW);
         let run = self.app.number();
+        // Outlives the borrow: letting go of a player takes a moment.
+        let mut _gone = None;
         let (entry, path, room) = {
             let mut state = self.state.borrow_mut();
             let found = state.pane().and_then(|p| {
@@ -1033,7 +1047,7 @@ impl Frame {
                 Some((e.clone(), p.path(e), !matches!(p.place, Place::Zip { .. })))
             });
             let Some((entry, path, real)) = found else {
-                state.preview = None;
+                _gone = state.preview.take();
                 state.stale |= state.peek;
                 state.peek = false;
                 drop(state);
@@ -1042,16 +1056,23 @@ impl Frame {
             let same = |s: &preview::Shown| s.path == path && s.entry.modified == entry.modified;
             let sharper = state.peek;
             if state.preview.as_ref().is_some_and(same) && !sharper {
-                return;
+                drop(state);
+                return self.sharpen_media();
             }
             let mut shown = preview::Shown::new(entry.clone(), path.clone());
             if entry.is_folder() && !entry.is_drive() {
                 shown.contents = self.app.sizes.known(&path, entry.modified);
             }
             // Keep the old picture until the new one is there.
-            if let Some(old) = state.preview.take().filter(|o| same(o)) {
-                shown.content = old.content;
+            match state.preview.take() {
+                Some(old) if same(&old) => {
+                    shown.content = old.content;
+                    shown.player = old.player;
+                }
+                old => _gone = old,
             }
+            shown.playable =
+                real && matches!(entry.kind(), entry::Kind::Audio | entry::Kind::Video);
             if !real {
                 shown.content = Some(preview::Loaded::Nothing);
             }
@@ -1081,6 +1102,7 @@ impl Frame {
             }
         }
         workers::preview(&self.app.post, run, entry, path, room);
+        self.sharpen_media();
         self.redraw();
     }
 
@@ -1102,8 +1124,159 @@ impl Frame {
             let one = state.pane().is_some_and(|p| p.marked() == 1);
             state.peek = !state.peek && one;
         }
-        self.load_preview();
+        if self.state.borrow().peek || self.app.preview.get() {
+            self.load_preview();
+        } else {
+            self.stop_media();
+            self.state.borrow_mut().preview = None;
+        }
         self.changed();
+    }
+
+    // ---- Audio and video ----
+
+    /// Where the controls are, if they are on show.
+    fn controls(&self) -> Option<Controls> {
+        let state = self.state.borrow();
+        state.preview.as_ref().filter(|p| p.playable)?;
+        let chrome = &state.chrome;
+        let area = if state.peek {
+            paint::peek_room(chrome).1
+        } else if chrome.preview.width() > 0 {
+            paint::preview_room(chrome)
+        } else {
+            return None;
+        };
+        Some(Controls::new(area, chrome.dpi))
+    }
+
+    pub fn media_at(&self, x: i32, y: i32) -> Option<MediaPart> {
+        self.controls()?.at(x, y)
+    }
+
+    pub fn use_media(&self, part: MediaPart, x: i32) {
+        match part {
+            MediaPart::Screen | MediaPart::Play => self.play_or_pause(),
+            MediaPart::Track => self.seek_to(x),
+            MediaPart::Mute => {
+                let muted = !self.app.muted.get();
+                self.app.muted.set(muted);
+                self.app.each(|f| {
+                    f.with_player(|p| p.mute(muted));
+                    f.redraw();
+                });
+            }
+        }
+    }
+
+    fn with_player<T>(&self, act: impl FnOnce(&Player) -> T) -> Option<T> {
+        let state = self.state.borrow();
+        state.preview.as_ref()?.player.as_ref().map(act)
+    }
+
+    /// False if there is nothing to play.
+    pub fn can_play(&self) -> bool {
+        let state = self.state.borrow();
+        state.preview.as_ref().is_some_and(|p| p.playable)
+    }
+
+    pub fn play_or_pause(&self) {
+        let new = {
+            let state = self.state.borrow();
+            let shown = state.preview.as_ref().filter(|p| p.playable);
+            let Some(shown) = shown else { return };
+            let video = shown.entry.kind() == entry::Kind::Video;
+            shown.player.is_none().then(|| (shown.path.clone(), video))
+        };
+        if let Some((path, video)) = new {
+            match Player::open(&path, video) {
+                Ok(player) => {
+                    player.mute(self.app.muted.get());
+                    if let Some(shown) = &mut self.state.borrow_mut().preview {
+                        shown.player = Some(player);
+                    }
+                }
+                Err(e) => {
+                    self.app.log.write(&format!("could not play a file: {e}"));
+                    return self.say("Windows cannot play this file");
+                }
+            }
+        }
+        self.with_player(|p| if p.playing() { p.pause() } else { p.play() });
+        self.watch_media();
+    }
+
+    pub fn seek_to(&self, x: i32) {
+        if let Some(controls) = self.controls() {
+            self.with_player(|p| p.seek(controls.along(x)));
+            self.watch_media();
+        }
+    }
+
+    /// Video needs every picture, sound only a line that moves on.
+    fn watch_media(&self) {
+        let video = {
+            let mut state = self.state.borrow_mut();
+            state.settling = 20;
+            let shown = state.preview.as_ref();
+            shown.is_some_and(|p| p.entry.kind() == entry::Kind::Video)
+        };
+        let every = if video { 15 } else { 100 };
+        self.window().start_timer(TIMER_MEDIA, every, 0);
+        self.redraw();
+    }
+
+    fn screen_size(&self) -> Option<(u32, u32)> {
+        let screen = self.controls()?.screen;
+        Some((screen.width().max(1) as u32, screen.height().max(1) as u32))
+    }
+
+    pub fn media_tick(&self) {
+        let room = self.screen_size();
+        let state = self.with_player(|p| {
+            let new = room.is_some_and(|room| p.tick(room));
+            (new, p.playing(), p.seeking() && !p.failed())
+        });
+        let Some((new, playing, seeking)) = state else {
+            return self.window().stop_timer(TIMER_MEDIA);
+        };
+        let left = {
+            let mut state = self.state.borrow_mut();
+            state.settling = match playing || seeking {
+                true => 20,
+                false => state.settling.saturating_sub(1),
+            };
+            let shown = state.preview.as_ref();
+            let video = shown.is_some_and(|p| p.entry.kind() == entry::Kind::Video);
+            // Between two pictures there is nothing new to draw.
+            if video && playing && !new {
+                return;
+            }
+            state.settling
+        };
+        if left == 0 {
+            self.window().stop_timer(TIMER_MEDIA);
+        }
+        self.redraw();
+    }
+
+    /// The picture has more or less room than before.
+    fn sharpen_media(&self) {
+        if let Some(room) = self.screen_size() {
+            self.with_player(|p| p.redo(room));
+        }
+    }
+
+    /// Let go of the file that plays, if any.
+    pub fn stop_media(&self) {
+        let player = {
+            let mut state = self.state.borrow_mut();
+            state.preview.as_mut().and_then(|p| p.player.take())
+        };
+        if player.is_some() {
+            drop(player);
+            self.redraw();
+        }
     }
 
     // ---- The side bar ----
@@ -1172,6 +1345,7 @@ impl Frame {
             });
         }
         rows.push(row("", None, ""));
+        rows.push(row("Network", Some(Place::Network), glyph::NETWORK));
         rows.push(row("Recycle Bin", Some(Place::RecycleBin), glyph::DELETE));
         self.state.borrow_mut().side_rows = rows;
     }

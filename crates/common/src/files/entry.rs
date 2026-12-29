@@ -32,6 +32,8 @@ pub enum Extra {
     },
     /// Where a deleted file was. `modified` is when it was deleted.
     Deleted { from: String },
+    /// A computer or a folder it shares: which of the two.
+    Network(&'static str),
     /// The list it belongs to on the home page.
     Group(&'static str),
 }
@@ -51,6 +53,14 @@ impl Entry {
 
     pub fn is_drive(&self) -> bool {
         matches!(self.extra.as_deref(), Some(Extra::Drive { .. }))
+    }
+
+    /// `Computer` or `Shared folder`, for places on the network.
+    pub fn network_kind(&self) -> Option<&'static str> {
+        match self.extra.as_deref() {
+            Some(Extra::Network(kind)) => Some(kind),
+            _ => None,
+        }
     }
 
     /// The ending without its dot, in lower case. Empty for folders.

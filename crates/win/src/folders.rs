@@ -10,6 +10,7 @@ use std::sync::{Condvar, Mutex};
 
 use crate_common::files::date::DAY;
 use crate_common::files::entry::{Entry, Extra, DIRECTORY, REPARSE};
+use crate_common::files::place::is_server;
 use crate_common::files::{recycle, zip};
 use windows::core::{Interface, PCWSTR, PWSTR};
 use windows::Win32::Foundation::{FILETIME, HANDLE, SYSTEMTIME};
@@ -138,6 +139,9 @@ fn entry(name: String, meta: &std::fs::Metadata, clock: &mut LocalClock) -> Entr
 /// Read a folder. `partly` gets what was found so far when it takes long, and
 /// returns false to stop.
 pub fn read(folder: &str, mut partly: impl FnMut(&[Entry]) -> bool) -> std::io::Result<Vec<Entry>> {
+    if is_server(folder) {
+        return crate::network::shares(folder);
+    }
     let mut clock = LocalClock::default();
     let mut entries = Vec::new();
     let mut told = std::time::Instant::now();
@@ -160,6 +164,9 @@ pub fn read(folder: &str, mut partly: impl FnMut(&[Entry]) -> bool) -> std::io::
 pub fn describe(paths: &[String]) -> Vec<Entry> {
     let mut clock = LocalClock::default();
     let one = |path: &String| {
+        if is_server(path) {
+            return Some(crate::network::computer(path));
+        }
         let meta = std::fs::symlink_metadata(path).ok()?;
         let name = crate_common::files::place::leaf(path).to_string();
         Some(Entry {

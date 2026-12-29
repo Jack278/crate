@@ -10,7 +10,7 @@ use crate_common::edit::{Move, TextField};
 use crate_common::layout::{bar_rect, beside_bar, placed, Rect};
 use crate_common::log::Log;
 use crate_common::names::{
-    Mode, OPEN_START_MESSAGE, PINS_MESSAGE, SETTINGS_MESSAGE, STOP_EVENT, TASKBAR_PINS,
+    Mode, OPEN_START_MESSAGE, PINS_MESSAGE, SETTINGS_MESSAGE, START_PINS, STOP_EVENT, TASKBAR_PINS,
 };
 use crate_common::settings::Settings;
 use crate_common::store::Store;
@@ -154,7 +154,7 @@ fn run(log: Log) -> Result<()> {
     // Icons are loaded once, at the size the sharpest monitor needs.
     let sharpest = monitor::all().iter().map(|m| m.dpi).max().unwrap_or(96);
     let (mail, updates) = mailbox(window.poster(), POST_MAIL);
-    let pin_store = Store::new(session::data_dir(), "start-pins");
+    let pin_store = Store::new(session::data_dir(), START_PINS);
     let launcher = Rc::new(Launcher {
         factory,
         painter: Painter::default(),

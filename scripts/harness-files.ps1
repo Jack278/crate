@@ -78,6 +78,34 @@ Click 53 140 -Right; Start-Sleep 1; Shot "124-desktop-file-menu"
 "desktop file menu: $([Menus]::Open())" | Record
 Check "the menu of a file on the desktop opens" ([Menus]::Open() -match "Cut \| Copy \| Rename \| Delete.*Properties"); Escape; Escape
 
+Section "file manager: network"
+End-Apps
+# This machine is thrown away, so it can share a folder and answer to others.
+New-SmbShare -Name CrateShare -Path "$test\Inner" -FullAccess Everyone -ErrorAction SilentlyContinue | Out-Null
+Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
+Set-NetFirewallRule -Group "@FirewallAPI.dll,-32752" -Enabled True -Profile Any -ErrorAction SilentlyContinue
+"fdPHost", "FDResPub" | ForEach-Object { Start-Service $_ -ErrorAction SilentlyContinue }
+function Last-Items { [int] ([regex]::Matches((Get-Content "$logs\files.log" -Raw), "trace folder items=(\d+)") | Select-Object -Last 1).Groups[1].Value }
+Open-Files "\\localhost"; Start-Sleep 3; Shot "125-shares"
+Check "the shares of a computer are listed" ("$(Files-Titles)" -match "localhost" -and (Last-Items) -ge 1)
+Click ($f[0] + 330) ($f[1] + 176); Keys 0x0D; Start-Sleep 3; Shot "126-share"
+Check "a share opens" ("$(Files-Titles)" -match "CrateShare")
+Open-Files "network"; Start-Sleep 25; Shot "127-network"
+"computers found: $(Last-Items)" | Record
+Remove-SmbShare -Name CrateShare -Force -ErrorAction SilentlyContinue
+
+Section "file manager: sound"
+End-Apps
+$sound = "$test\ring.wav"
+Copy-Item "$env:windir\Media\Alarm01.wav" $sound
+function In-Use { try { [IO.File]::Open($sound, "Open", "ReadWrite", "None").Close(); $false } catch { $true } }
+Open-Files "--select", "`"$sound`""
+$before = In-Use
+Keys 0x20; Start-Sleep 1; Keys 0x0D; Start-Sleep 2; Shot "128-sound"
+Check "Space and Enter play a sound" (-not $before -and (In-Use))
+Keys 0x20; Start-Sleep 1
+Check "closing the preview lets go of the file" (-not (In-Use))
+
 Section "file manager: speed"
 End-Apps
 Remove-Item "$logs\files.log" -ErrorAction SilentlyContinue

@@ -14,7 +14,7 @@ crates/common     Logic with no Windows calls. Tested on any operating system.
 crates/resources  Build helper that gives each program its name and icon.
 crates/ui         Buttons, menus and dialogs drawn the same way everywhere.
 crates/win        Safe wrappers for Windows calls. The only place with `unsafe`.
-tools/setup       Install, uninstall and status.
+tools/setup       Install, uninstall, import and status.
 tools/probe       Risk checks and measurements.
 scripts           The install script, icon drawings, and a scripted run for a
                   disposable Windows 11 machine.
@@ -72,9 +72,25 @@ One `crate-files` process has every window. A second start hands its request to 
 - `common::files` has the logic without Windows: sorting, filters, bulk rename, rules, tags and Markdown.
 - Tags, pins, views and rules are plain text files next to the settings. Tags belong to paths, so they follow files that Crate moves, but not files that other programs move.
 - Copying, moving and deleting use `IFileOperation`, so conflicts, permissions and the Recycle Bin work as in Windows. `tar.exe`, which is part of Windows, makes and extracts archives.
+- Audio and video play through Media Foundation, which loads when somebody first presses play. The graphics card decodes and shrinks the pictures. Formats and sizes it does not support, such as H.264 above 4096 pixels, use the processor and much more memory.
+- A playing file is locked by Windows, so Crate lets go of it before it moves, renames or deletes anything.
+- Computers come from Windows' Network folder and from connections used before, shares from `WNetEnumResource`. If a computer asks for a password, Windows shows its own window for it.
 - Extensions of other programs only load when somebody opens **More options**.
 
 Installing makes `crate-files` the user's default for opening folders, and uninstalling puts the old default back. Some programs start Explorer directly. In shell mode the taskbar notices their window, opens the same folder in Crate and closes it. Places that are no real folder, such as Control Panel, stay in Explorer. **Use Crate for all folders** in the settings turns both off.
+
+## Importing from Windows
+
+`crate-setup install` fills lists that Crate does not have yet, and `crate-setup import` replaces them. `common::import` understands the formats and `win::import` reads them. Nothing in Windows is changed.
+
+| Crate's list | Where Windows has it |
+| --- | --- |
+| `taskbar-pins` | `Favorites` under `Explorer\Taskband`, a list of shell items in order. File Explorer becomes Crate's file manager, unless **Use Crate for all folders** is off |
+| `start-pins` | The file that `Export-StartLayout` writes |
+| `tray` | `Control Panel\NotifyIconSettings`: which icons are shown, and their order |
+| `bar-icons` in `settings` | `TaskbarAl` under `Explorer\Advanced` |
+
+Only `Export-StartLayout` is documented. If Windows changes the others, the import finds nothing and Crate starts with its own defaults.
 
 ## The index service
 
@@ -121,7 +137,8 @@ The taskbar is essential. If the launcher or desktop keeps crashing, Crate gives
 ## Known limits
 
 - Desktop icons appear on the main monitor only.
-- The file manager cannot list the computers on a network or the shares of a server. A path to a share works, and so do network drives.
+- Computers on a network are found through Windows' own network discovery, which many people have turned off. An address can always be typed.
+- From Start, only what `Export-StartLayout` lists is imported.
 - Wi-Fi networks with enterprise sign-in cannot be joined from Crate.
 - The index covers NTFS drives only.
 - `RunOnce` entries are not run.

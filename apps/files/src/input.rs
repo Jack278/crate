@@ -4,14 +4,14 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use crate_common::files::flow::Step;
-use crate_common::files::place::Place;
+use crate_common::files::place::{is_server, Place};
 use crate_common::files::views::View;
 use crate_common::layout::{scale, Rect};
 use crate_ui::typing::{self, Typed};
 use crate_win::dragdrop;
 use crate_win::window::{self, Handler, Key, Message, Pointer, Window, Zone};
 
-use crate::chrome::{columns, Hit, SIDE_ROW};
+use crate::chrome::{columns, Hit, MediaPart, SIDE_ROW};
 use crate::command::Command;
 use crate::frame::*;
 use crate::paint;
@@ -53,7 +53,8 @@ impl Frame {
             });
         }
         if c.preview.contains(x, y) {
-            return Some(Hit::Preview);
+            drop(state);
+            return Some(self.media_at(x, y).map_or(Hit::Preview, Hit::Media));
         }
         let panes = state.panes();
         if panes.len() > 1 && near(panes[1].list.left - px(1)) {
@@ -127,7 +128,11 @@ impl Frame {
             return self.place_cursor(words, x, true);
         }
         let peek = self.state.borrow().peek;
-        let hit = if peek { None } else { self.hit(x, y) };
+        let hit = if peek {
+            self.media_at(x, y).map(Hit::Media)
+        } else {
+            self.hit(x, y)
+        };
         window::set_pointer(self.pointer_for(&hit));
         let changed = {
             let mut state = self.state.borrow_mut();
@@ -155,9 +160,19 @@ impl Frame {
         self.redraw();
     }
 
+    fn media_down(&self, part: MediaPart, x: i32) {
+        self.use_media(part, x);
+        if part == MediaPart::Track {
+            self.press(Press::Seek);
+        }
+    }
+
     fn left_down(self: &Rc<Self>, x: i32, y: i32, double: bool) {
         if self.state.borrow().peek {
-            return self.toggle_peek();
+            return match self.media_at(x, y) {
+                Some(part) => self.media_down(part, x),
+                None => self.toggle_peek(),
+            };
         }
         let words = {
             let state = self.state.borrow();
@@ -200,6 +215,7 @@ impl Frame {
             }
             Hit::SideArrow(row) => self.unfold(row),
             Hit::Side(row) => self.press(Press::Side { row, start: (x, y) }),
+            Hit::Media(part) => self.media_down(part, x),
             Hit::SideEdge => self.press(Press::SideEdge),
             Hit::PreviewEdge => self.press(Press::PreviewEdge),
             Hit::Split => self.press(Press::Split),
@@ -338,6 +354,7 @@ impl Frame {
                 self.app.preview_width.set(wide.clamp(160, 1200));
                 self.changed();
             }
+            Press::Seek => self.seek_to(x),
             Press::Split => {
                 let mut state = self.state.borrow_mut();
                 let middle = state.chrome.middle;
@@ -674,7 +691,7 @@ impl Frame {
         let by = -delta * px(96) / 120;
         {
             let mut state = self.state.borrow_mut();
-            if state.peek || hit == Some(Hit::Preview) {
+            if state.peek || matches!(hit, Some(Hit::Preview | Hit::Media(_))) {
                 let room = if state.peek {
                     state.chrome.size.1 - px(120)
                 } else {
@@ -831,7 +848,9 @@ impl Frame {
         }
         let text = expand(text);
         match Place::from_line(&text) {
-            Some(Place::Folder(path)) if std::path::Path::new(&path).is_file() => {
+            Some(Place::Folder(path))
+                if !is_server(&path) && std::path::Path::new(&path).is_file() =>
+            {
                 self.app.open_file(&path);
             }
             Some(place) => self.go(place),
@@ -886,6 +905,7 @@ impl Frame {
         let alt = window::alt_held();
         if self.state.borrow().peek {
             match key {
+                Key::Enter if self.can_play() => self.play_or_pause(),
                 Key::Space | Key::Escape | Key::Enter => self.toggle_peek(),
                 Key::Left | Key::Right | Key::Up | Key::Down => self.arrow(key, false, false),
                 _ => return None,
@@ -1172,6 +1192,7 @@ impl Frame {
                 return;
             }
             TIMER_PREVIEW => return self.load_preview(),
+            TIMER_MEDIA => return self.media_tick(),
             TIMER_SPRING => {
                 self.window().stop_timer(id);
                 return self.spring();

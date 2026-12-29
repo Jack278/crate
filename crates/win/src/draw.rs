@@ -177,6 +177,8 @@ pub mod glyph {
     pub const NETWORK: &str = "\u{E968}";
     pub const RULES: &str = "\u{E9F5}";
     pub const PERSON: &str = "\u{E77B}";
+    pub const PLAY: &str = "\u{E768}";
+    pub const PAUSE: &str = "\u{E769}";
     pub const SCREEN: &str = "\u{E7F4}";
 }
 
@@ -380,6 +382,8 @@ pub struct Canvas {
     formats: Rc<Formats>,
     text: IDWriteFactory,
     images: RefCell<HashMap<u64, ID2D1Bitmap>>,
+    /// The one bitmap that moving pictures are drawn with, and its size.
+    film: RefCell<Option<(ID2D1Bitmap, u32, u32)>>,
 }
 
 fn rectangle(r: Rect) -> D2D_RECT_F {
@@ -432,6 +436,7 @@ impl Canvas {
             formats: factory.formats(dpi)?,
             text: factory.0.text.clone(),
             images: RefCell::default(),
+            film: RefCell::default(),
         })
     }
 
@@ -641,33 +646,66 @@ impl Canvas {
         let bitmap = match images.get(&image.id) {
             Some(b) => b.clone(),
             None => {
-                let properties = D2D1_BITMAP_PROPERTIES {
-                    pixelFormat: PIXELS,
-                    dpiX: 96.0,
-                    dpiY: 96.0,
+                let Some(bitmap) = self.upload(image) else {
+                    return;
                 };
-                // SAFETY: `Image` guarantees width * height * 4 bytes, which is
-                // what this size and pitch describe. The data is copied.
-                let made = unsafe {
-                    self.target.CreateBitmap(
-                        D2D_SIZE_U {
-                            width: image.width,
-                            height: image.height,
-                        },
-                        Some(image.pixels.as_ptr().cast()),
-                        image.width * 4,
-                        &properties,
-                    )
-                };
-                let Ok(bitmap) = made else { return };
                 images.insert(image.id, bitmap.clone());
                 bitmap
             }
         };
+        self.stamp(&bitmap, area, opacity);
+    }
+
+    /// Draw one picture of a film. Unlike with `image`, it is not kept, since
+    /// the next one takes its place right away.
+    pub fn film(&self, image: &Image, area: Rect) {
+        let mut film = self.film.borrow_mut();
+        let fits = |f: &&(ID2D1Bitmap, u32, u32)| (f.1, f.2) == (image.width, image.height);
+        let bitmap = match film.as_ref().filter(fits) {
+            Some((bitmap, ..)) => {
+                // SAFETY: the bitmap has the size of `image`, whose data is as
+                // long as that size and pitch say.
+                let copied = unsafe {
+                    bitmap.CopyFromMemory(None, image.pixels.as_ptr().cast(), image.width * 4)
+                };
+                copied.is_ok().then(|| bitmap.clone())
+            }
+            None => self.upload(image),
+        };
+        if let Some(bitmap) = &bitmap {
+            self.stamp(bitmap, area, 1.0);
+        }
+        *film = bitmap.map(|b| (b, image.width, image.height));
+    }
+
+    /// Copy a picture to the graphics card.
+    fn upload(&self, image: &Image) -> Option<ID2D1Bitmap> {
+        let properties = D2D1_BITMAP_PROPERTIES {
+            pixelFormat: PIXELS,
+            dpiX: 96.0,
+            dpiY: 96.0,
+        };
+        // SAFETY: `Image` guarantees width * height * 4 bytes, which is what
+        // this size and pitch describe. The data is copied.
+        unsafe {
+            self.target.CreateBitmap(
+                D2D_SIZE_U {
+                    width: image.width,
+                    height: image.height,
+                },
+                Some(image.pixels.as_ptr().cast()),
+                image.width * 4,
+                &properties,
+            )
+        }
+        .ok()
+    }
+
+    fn stamp(&self, bitmap: &ID2D1Bitmap, area: Rect, opacity: f32) {
         // SAFETY: only reachable between BeginDraw and EndDraw.
         unsafe {
             self.target.DrawBitmap(
-                &bitmap,
+                bitmap,
                 Some(&rectangle(area)),
                 opacity,
                 D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,

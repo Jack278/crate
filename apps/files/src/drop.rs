@@ -28,7 +28,7 @@ impl Frame {
     fn goal(&self, hit: &Hit) -> Option<Goal> {
         let state = self.state.borrow();
         let of = |place: &Place| match place {
-            Place::Folder(path) => Some(Goal::Folder(path.clone())),
+            Place::Folder(_) => place.folder().map(|p| Goal::Folder(p.into())),
             Place::RecycleBin => Some(Goal::Bin),
             Place::Tag(tag) => Some(Goal::Tag(*tag)),
             _ => None,
@@ -46,7 +46,11 @@ impl Frame {
             Hit::Item(pane, at) | Hit::Check(pane, at) => {
                 let pane = state.panes().get(*pane)?;
                 match pane.entry(*at) {
-                    Some(e) if e.is_folder() && pane.place != Place::RecycleBin => {
+                    Some(e)
+                        if e.is_folder()
+                            && pane.place != Place::RecycleBin
+                            && e.network_kind() != Some("Computer") =>
+                    {
                         Some(Goal::Folder(pane.path(e)))
                     }
                     _ => of(&pane.place),

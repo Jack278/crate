@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use crate_common::files::entry::{size_text, thousands, Entry, Extra};
-use crate_common::files::place::{leaf, parent, Place};
+use crate_common::files::place::{is_server, leaf, parent, Place};
 use crate_common::files::sort::SortBy;
 use crate_common::files::views::View;
 use crate_common::layout::{scale, Rect};
@@ -18,7 +18,7 @@ use crate::command::Command;
 use crate::frame::{tag_colour, Edit, Frame, Press, State, Typing};
 use crate::menus::SORTS;
 use crate::pane::Pane;
-use crate::preview::symbol;
+use crate::preview::{symbol, MediaLook};
 
 /// The columns to show in a pane, with their widths.
 pub fn wanted_columns(app: &App, pane: &Pane) -> Vec<(SortBy, i32)> {
@@ -75,6 +75,26 @@ pub fn preview_room(c: &Chrome) -> Rect {
         right: a.right - px(12),
         bottom: a.bottom - facts,
     }
+}
+
+/// The card of the large preview, and where the contents go on it.
+pub fn peek_room(c: &Chrome) -> (Rect, Rect) {
+    let px = |v| scale(v, c.dpi);
+    let (width, height) = c.size;
+    let all = Rect {
+        left: 0,
+        top: 0,
+        right: width,
+        bottom: height,
+    };
+    let card = all.inset(px(24));
+    let room = Rect {
+        left: card.left + px(14),
+        top: card.top + px(46),
+        right: card.right - px(14),
+        bottom: card.bottom - px(14),
+    };
+    (card, room)
 }
 
 fn middle(area: Rect, size: i32) -> Rect {
@@ -408,6 +428,8 @@ impl Pen<'_> {
         match place {
             Some(Place::Home) | None => (glyph::HOME, t.accent),
             Some(Place::Folder(path)) if path.len() == 3 => (glyph::DRIVE, t.accent),
+            Some(Place::Network) => (glyph::NETWORK, t.accent),
+            Some(Place::Folder(path)) if is_server(path) => (glyph::SYSTEM, t.accent),
             Some(Place::Folder(_)) => (glyph::FOLDER, t.accent),
             Some(Place::RecycleBin) => (glyph::DELETE, t.accent),
             Some(Place::Tag(tag)) => (glyph::TAG, tag_colour(*tag)),
@@ -672,15 +694,21 @@ impl Pen<'_> {
         } else if pane.loading || !pane.ready() {
             match pane.place {
                 Place::Search { .. } => "Searching…",
+                Place::Network => "Looking for computers…",
                 _ => "Loading…",
             }
         } else if !pane.filter.is_empty() {
             "Nothing here matches the filter. Enter searches the folders inside"
         } else {
-            match pane.place {
+            match &pane.place {
                 Place::Search { .. } => "Nothing was found",
                 Place::RecycleBin => "The Recycle Bin is empty",
                 Place::Tag(_) => "No file has this tag",
+                Place::Network => {
+                    "No computers were found. Network discovery may be turned off in Windows. \
+                     You can still type a name in the address bar, such as \\\\server"
+                }
+                Place::Folder(path) if is_server(path) => "This computer shares no folders",
                 _ => "This folder is empty",
             }
         };
@@ -1079,7 +1107,9 @@ impl Pen<'_> {
             return;
         }
         self.name(item, words, false);
-        let text = if e.path.is_some() {
+        let text = if let Some(kind) = e.network_kind() {
+            kind.to_string()
+        } else if e.path.is_some() {
             // On the home page and in lists from several folders.
             parent(item.path).map_or(String::new(), |p| {
                 let last = leaf(&p).to_string();
@@ -1137,7 +1167,7 @@ impl Pen<'_> {
         };
         let path = || shown.path.clone();
         let icon = self.app.icons.get(&shown.entry, path, px(96));
-        shown.draw(c, t, self.dpi, room, icon);
+        shown.draw(c, t, self.dpi, room, icon, self.media_look());
         let mut top = room.bottom + px(10);
         let line = Rect {
             top,
@@ -1165,6 +1195,17 @@ impl Pen<'_> {
         }
     }
 
+    fn media_look(&self) -> MediaLook {
+        let hot = match self.state.hover {
+            Some(Hit::Media(part)) => Some(part),
+            _ => None,
+        };
+        MediaLook {
+            hot,
+            muted: self.app.muted.get(),
+        }
+    }
+
     /// The large preview over the whole window.
     fn peek(&self) {
         let (c, t) = (self.c, &self.t);
@@ -1177,7 +1218,7 @@ impl Pen<'_> {
             bottom: height,
         };
         c.fill(all, 0.0, Colour(0x000000, 0.55));
-        let card = all.inset(px(24));
+        let (card, room) = peek_room(&self.state.chrome);
         c.fill(card, px(10) as f32, t.panel);
         c.outline(card, px(10) as f32, px(1).max(1) as f32, t.active);
         let Some(shown) = &self.state.preview else {
@@ -1198,15 +1239,9 @@ impl Pen<'_> {
             Font::Small,
             t.muted,
         );
-        let room = Rect {
-            left: card.left + px(14),
-            top: card.top + px(46),
-            right: card.right - px(14),
-            bottom: card.bottom - px(14),
-        };
         let path = || shown.path.clone();
         let icon = self.app.icons.get(&shown.entry, path, px(96));
-        shown.draw(c, t, self.dpi, room, icon);
+        shown.draw(c, t, self.dpi, room, icon, self.media_look());
     }
 
     fn status(&self) {

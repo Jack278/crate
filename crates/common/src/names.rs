@@ -35,6 +35,8 @@ pub const SETTINGS_MESSAGE: &str = "Crate.SettingsChanged";
 /// Settings files shared between processes.
 pub const SETTINGS: &str = "settings";
 pub const TASKBAR_PINS: &str = "taskbar-pins";
+pub const START_PINS: &str = "start-pins";
+pub const TRAY: &str = "tray";
 
 /// Set by the taskbar once its first frame is on screen.
 pub const TASKBAR_READY_EVENT: &str = r"Local\Crate.Taskbar.Ready";

@@ -39,6 +39,9 @@ Windows 11 Home 10.0.26300, an RTX 3090 and two 2560 x 1440 monitors at the same
 | Files: tabs, tearing a tab off, two panes, views, folder sizes, search, filter, tags | Work |
 | Files: new folder, rename, bulk rename, copy, paste, delete, undo, compress | Work |
 | Files: preview pane, Space, Properties, rules dialog, Recycle Bin list | Work |
+| Files: playing video and sound in the pane and with Space, seeking, pausing, a broken file, renaming a file that plays | Work. Tried muted |
+| Files: an address on this computer's own network name, a computer that does not exist, network discovery turned off | Work, with an explanation where nothing is found |
+| Import: 7 taskbar pins, 18 Start pins, 73 tray icons, alignment | All copied in order, except one Start pin whose app is not installed. Printed or saved to a test folder, not installed |
 | Files: light and dark, check boxes, compact, a narrow window | Drawn correctly |
 | Settings: both file pages, opened from another page | Work |
 
@@ -51,6 +54,8 @@ Windows 11 Home 10.0.26300, an RTX 3090 and two 2560 x 1440 monitors at the same
 | Idle CPU over 20 s | 0% |
 | Memory of taskbar, launcher and watchdog | 144 MB, much of it the graphics driver |
 | Memory of the file manager with 10,000 files | 64 MB |
+| Playing 1080p or 4K video | About a fifth of one core, start included. 90 MB more memory in the pane |
+| Playing 4500 x 3000 H.264 video, too large for the graphics card | 3.5 cores and 1.7 GB |
 
 ## On a disposable machine, 29 December 2026
 
@@ -109,6 +114,7 @@ The recovery hotkey, one crash and restart, and recovery after two failed starts
 - Monitors with different scaling, hot plug and docking.
 - Choosing another sound output, muting and volume keys.
 - Joining and leaving Wi-Fi networks.
+- Signing in to another computer, and computers other than the test machine itself in the network list.
 - Files on network drives, USB sticks and phones, and permissions that need an administrator.
 - Dropping files on apps, and whether dragged pins and tray icons keep their new place after a restart.
 - **Update and shut down** and **Update and restart**. The menu shows them only when Windows has an update waiting for a restart, and the machine had none.

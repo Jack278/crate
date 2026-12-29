@@ -21,8 +21,9 @@ use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
     IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHGetImageList,
-    SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES, SHIL_EXTRALARGE,
-    SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
+    SHGetStockIconInfo, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    SHGSI_SYSICONINDEX, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, SHSTOCKICONINFO,
+    SIID_DESKTOPPC, SIID_FOLDER, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, GetClassLongPtrW, GetIconInfo, SendMessageTimeoutW, GCLP_HICON, HICON, ICONINFO,
@@ -146,23 +147,47 @@ pub fn for_type(extension: &str, folder: bool, size: i32) -> Option<Image> {
     } else {
         FILE_ATTRIBUTE_NORMAL
     };
-    let list = match size {
-        ..=16 => SHIL_SMALL,
-        17..=32 => SHIL_LARGE,
-        33..=48 => SHIL_EXTRALARGE,
-        _ => SHIL_JUMBO,
-    };
     let mut info = SHFILEINFOW::default();
-    // SAFETY: `info` is a live local whose size is passed. The icon that comes
-    // back is ours and destroyed after copying it.
+    // SAFETY: `info` is a live local whose size is passed.
     unsafe {
         let flags = SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES;
         let bytes = size_of::<SHFILEINFOW>() as u32;
         if SHGetFileInfoW(name.ptr(), kind, Some(&mut info), bytes, flags) == 0 {
             return None;
         }
+    }
+    from_system_list(info.iIcon, size)
+}
+
+/// Windows' picture for a computer, or for a folder that one shares.
+pub fn for_network(computer: bool, size: i32) -> Option<Image> {
+    let mut info = SHSTOCKICONINFO {
+        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    let which = if computer {
+        SIID_DESKTOPPC
+    } else {
+        SIID_FOLDER
+    };
+    // SAFETY: `info` is a live local that says its own size. Without the flag
+    // for an icon, nothing comes back that must be freed.
+    unsafe { SHGetStockIconInfo(which, SHGSI_SYSICONINDEX, &mut info) }.ok()?;
+    from_system_list(info.iSysImageIndex, size)
+}
+
+/// An icon from the list that Windows keeps for all programs.
+fn from_system_list(index: i32, size: i32) -> Option<Image> {
+    let list = match size {
+        ..=16 => SHIL_SMALL,
+        17..=32 => SHIL_LARGE,
+        33..=48 => SHIL_EXTRALARGE,
+        _ => SHIL_JUMBO,
+    };
+    // SAFETY: the icon that comes back is ours, and is destroyed after copying.
+    unsafe {
         let list: IImageList = SHGetImageList(list as i32).ok()?;
-        let icon = list.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok()?;
+        let icon = list.GetIcon(index, ILD_TRANSPARENT.0).ok()?;
         let image = from_hicon(icon);
         let _ = DestroyIcon(icon);
         image

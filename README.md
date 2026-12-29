@@ -24,7 +24,7 @@ Crate replaces the Windows 11 Explorer shell: taskbar, tray, Start and search, n
 
 | Part | Highlights |
 | --- | --- |
-| Files | Tabs you can drag between windows, two panes, folder sizes, colour tags, previews with <kbd>Space</kbd>, bulk rename with a live preview, rules that sort a folder, ZIP files, undo |
+| Files | Tabs you can drag between windows, two panes, folder sizes, colour tags, previews with <kbd>Space</kbd> that play sound and video, bulk rename with a live preview, rules that sort a folder, ZIP files, network computers and shares, undo |
 | Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, notifications, any screen edge, every monitor |
 | Start and search | Apps, files, folders, settings and sums, with pins and folders |
 | Desktop | Wallpaper, icons, rename, drag and drop |
@@ -53,10 +53,13 @@ If Crate keeps crashing, it hands your session back to Explorer by itself.
 
 3. Sign out and back in.
 
+The first install copies your taskbar and Start pins, your shown and hidden tray icons, and the alignment of the taskbar from Windows. It never changes the originals.
+
 | To | Do this |
 | --- | --- |
 | Get Explorer back now | Press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> |
 | Update | Get Explorer back, run `git pull`, then install again |
+| Copy your pins from Windows again | Get Explorer back, then run `crate-setup import`. This replaces Crate's pins |
 | Remove Crate | Run the install script with `-Uninstall`, then sign out and back in |
 | Install without building | Copy `install.ps1` and the `.exe` files from `target\release` into one folder, then add `-Bin .` to the install command |
 | Search all file names faster | Run `crate-setup install-indexer` as administrator |
@@ -92,8 +95,8 @@ Try these in order if something goes wrong:
 ## Known limits
 
 - Windows refuses to start Store-only apps, such as Settings and Calculator, while Explorer is not the shell. Crate opens the matching Control Panel page instead of Settings.
-- The file manager shows shared network folders, but cannot list the computers on a network or a server's shares.
-- Previews show pictures, text and Markdown. They do not play sound or video.
+- Windows lists computers on a network only if network discovery is turned on. You can always type a name such as `\\server`.
+- Previews play what Windows itself has a decoder for.
 
 The [test notes](docs/TESTING.md) list what has been tried and what has not.
 

@@ -4,6 +4,9 @@
 pub enum Place {
     /// Pinned folders, drives and recent files.
     Home,
+    /// The computers on the network.
+    Network,
+    /// A folder. `\\\\server` alone shows what that computer shares.
     Folder(String),
     RecycleBin,
     /// Everything with one tag.
@@ -24,7 +27,7 @@ impl Place {
     /// The folder that new and dropped files would go into.
     pub fn folder(&self) -> Option<&str> {
         match self {
-            Place::Folder(path) => Some(path),
+            Place::Folder(path) if !is_server(path) => Some(path),
             _ => None,
         }
     }
@@ -32,6 +35,7 @@ impl Place {
     pub fn title(&self) -> String {
         match self {
             Place::Home => "Home".into(),
+            Place::Network => "Network".into(),
             Place::Folder(path) => leaf(path).into(),
             Place::RecycleBin => "Recycle Bin".into(),
             Place::Tag(_) => "Tag".into(),
@@ -46,8 +50,9 @@ impl Place {
     pub fn up(&self) -> Option<Place> {
         match self {
             Place::Home => None,
+            Place::Folder(path) if is_server(path) => Some(Place::Network),
             Place::Folder(path) => Some(parent(path).map_or(Place::Home, Place::Folder)),
-            Place::RecycleBin | Place::Tag(_) => Some(Place::Home),
+            Place::Network | Place::RecycleBin | Place::Tag(_) => Some(Place::Home),
             Place::Search { root, .. } => Some(Place::Folder(root.clone())),
             Place::Zip { file, inside } => match inside.trim_end_matches('/') {
                 "" => parent(file).map(Place::Folder),
@@ -65,6 +70,7 @@ impl Place {
     pub fn to_line(&self) -> String {
         match self {
             Place::Home => "home".into(),
+            Place::Network => "network".into(),
             Place::Folder(path) => path.clone(),
             Place::RecycleBin => "recycle-bin".into(),
             Place::Tag(tag) => format!("tag:{tag}"),
@@ -83,6 +89,7 @@ impl Place {
         }
         match line.to_ascii_lowercase().as_str() {
             "home" | "this pc" => return Some(Place::Home),
+            "network" => return Some(Place::Network),
             "recycle-bin" | "recycle bin" => return Some(Place::RecycleBin),
             _ => {}
         }
@@ -128,13 +135,25 @@ pub fn tidy(path: &str) -> Option<String> {
     Some(root + &parts.join("\\"))
 }
 
-/// The folder above, or `None` at the top of a drive or share.
+/// Whether a path is a computer on the network, and not something it shares.
+pub fn is_server(path: &str) -> bool {
+    server_of(path).is_some_and(|server| server.len() == path.trim_end_matches('\\').len())
+}
+
+/// The `\\server` part of a path on the network.
+pub fn server_of(path: &str) -> Option<&str> {
+    let name = path.strip_prefix(r"\\")?;
+    let length = name.find('\\').unwrap_or(name.len());
+    let odd = length == 0 || name.starts_with(['?', '.', ':']);
+    (!odd).then(|| &path[..2 + length])
+}
+
+/// The folder above, or `None` at the top of a drive or computer.
 pub fn parent(path: &str) -> Option<String> {
     let path = path.trim_end_matches('\\');
     let at = path.rfind('\\')?;
     if let Some(share) = path.strip_prefix(r"\\") {
-        // `\\server\share` has nothing above it that can be listed.
-        return (share.matches('\\').count() > 1).then(|| path[..at].to_string());
+        return share.contains('\\').then(|| path[..at].to_string());
     }
     Some(if at <= 2 {
         path[..at + 1].to_string()
@@ -203,14 +222,30 @@ mod tests {
         }
         assert_eq!(seen, [r"C:\a", r"C:\", "home"]);
         assert_eq!(parent(r"\\nas\share\x").as_deref(), Some(r"\\nas\share"));
-        assert_eq!(parent(r"\\nas\share"), None);
+        assert_eq!(parent(r"\\nas\share").as_deref(), Some(r"\\nas"));
+        assert_eq!(parent(r"\\nas"), None);
+        let server = Place::Folder(r"\\nas".into());
+        assert_eq!(server.up(), Some(Place::Network));
+        assert_eq!(Place::Network.up(), Some(Place::Home));
+        // Files cannot go straight into a computer.
+        assert_eq!(server.folder(), None);
+    }
+
+    #[test]
+    fn computers_are_told_from_shares() {
+        assert!(is_server(r"\\nas") && is_server(r"\\nas\"));
+        for other in [r"\\nas\x", r"\\", r"\\?\C:\", r"C:\", "", "::{1}"] {
+            assert!(!is_server(other), "{other}");
+        }
+        assert_eq!(server_of(r"\\nas\a\b"), Some(r"\\nas"));
+        assert_eq!(server_of(r"C:\a"), None);
     }
 
     #[test]
     fn crumbs_lead_to_the_folder() {
         let names = |p| crumbs(p).into_iter().map(|c| c.0).collect::<Vec<_>>();
         assert_eq!(names(r"C:\a b\c"), ["C:", "a b", "c"]);
-        assert_eq!(names(r"\\nas\share\x"), ["share", "x"]);
+        assert_eq!(names(r"\\nas\share\x"), ["nas", "share", "x"]);
         assert_eq!(crumbs(r"C:\a")[0].1, r"C:\");
     }
 
@@ -218,8 +253,10 @@ mod tests {
     fn places_survive_saving() {
         for place in [
             Place::Home,
+            Place::Network,
             Place::RecycleBin,
             Place::Tag(3),
+            Place::Folder(r"\\nas".into()),
             Place::Folder(r"C:\x".into()),
         ] {
             assert_eq!(Place::from_line(&place.to_line()), Some(place));

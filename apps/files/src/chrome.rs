@@ -25,6 +25,8 @@ pub enum Hit {
     SideEdge,
     SideBlank,
     Preview,
+    /// A control of the audio or video in the preview.
+    Media(MediaPart),
     PreviewEdge,
     Split,
     Strip(usize),
@@ -35,6 +37,15 @@ pub enum Hit {
     Check(usize, usize),
     Bar(usize),
     Blank(usize),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MediaPart {
+    /// The picture itself. Plays and pauses.
+    Screen,
+    Play,
+    Track,
+    Mute,
 }
 
 /// Something around the lists that can be clicked.
@@ -220,7 +231,11 @@ impl Chrome {
         let steps: Vec<(String, Place)> = match w.place {
             Place::Folder(path) => {
                 let folder = |(name, path)| (name, Place::Folder(path));
-                crumbs(path).into_iter().map(folder).collect()
+                let steps = crumbs(path).into_iter().map(folder);
+                let network = path
+                    .starts_with(r"\\")
+                    .then(|| (Place::Network.title(), Place::Network));
+                network.into_iter().chain(steps).collect()
             }
             Place::Zip { file, inside } => {
                 let zip = |inside: &str| Place::Zip {

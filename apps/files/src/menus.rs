@@ -379,6 +379,40 @@ impl Frame {
         }
     }
 
+    /// For computers and the folders they share.
+    fn network_menu(self: &Rc<Self>, at: At, paths: &[String]) {
+        let mut rows: Vec<Row> = vec![
+            item("Open", glyph::FOLDER, Command::Open)
+                .keys("Enter")
+                .into(),
+            item("Open in new tab", glyph::ADD, Command::OpenInTab)
+                .keys("Ctrl+Enter")
+                .into(),
+            item(
+                "Open in new window",
+                glyph::NEW_WINDOW,
+                Command::OpenInWindow,
+            )
+            .into(),
+            Entry::Line,
+        ];
+        if let [path] = paths {
+            rows.push(item("Pin", glyph::PIN, Command::PinPlace(path.clone())).into());
+        }
+        rows.extend([
+            item("Copy path", glyph::LINK, Command::CopyPath)
+                .keys("Ctrl+Shift+C")
+                .into(),
+            item(
+                "Connect a network drive…",
+                glyph::NETWORK,
+                Command::MapDrive,
+            )
+            .into(),
+        ]);
+        self.choose(at, rows);
+    }
+
     pub fn item_menu(self: &Rc<Self>, at: Option<(i32, i32)>) {
         let at = at.map_or(At::Mouse, |(x, y)| At::Point(x, y));
         let paths = self.selected_paths();
@@ -406,6 +440,13 @@ impl Frame {
                 return self.choose(at, rows);
             }
             _ => {}
+        }
+        let network = {
+            let state = self.state.borrow();
+            state.pane().is_some_and(|p| p.on_network())
+        };
+        if network {
+            return self.network_menu(at, &paths);
         }
         let (folders, drive, tag) = {
             let state = self.state.borrow();

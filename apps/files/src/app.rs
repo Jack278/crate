@@ -9,7 +9,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::time::Duration;
 
 use crate_common::files::entry::Entry;
-use crate_common::files::place::{leaf, parent, tidy, Place};
+use crate_common::files::place::{is_server, leaf, parent, tidy, Place};
 use crate_common::files::rules::{self, Tidy};
 use crate_common::files::sort::SortBy;
 use crate_common::files::tags::Tags;
@@ -114,6 +114,8 @@ pub struct App {
     pub side: Cell<i32>,
     pub preview: Cell<bool>,
     pub preview_width: Cell<i32>,
+    /// No sound from previews.
+    pub muted: Cell<bool>,
     pub icons: Icons,
     pub sizes: Sizes,
     kinds: RefCell<HashMap<String, Rc<str>>>,
@@ -222,6 +224,7 @@ impl App {
             side: Cell::new(212),
             preview: Cell::new(false),
             preview_width: Cell::new(300),
+            muted: Cell::new(false),
             kinds: RefCell::default(),
             next: Cell::new(1),
             jobs: RefCell::default(),
@@ -297,7 +300,7 @@ impl App {
         let place = written_out(place);
         // A path to a file means that file in its folder.
         let (place, names) = match place {
-            Place::Folder(path) if Path::new(&path).is_file() => (
+            Place::Folder(path) if !is_server(&path) && Path::new(&path).is_file() => (
                 parent(&path).map_or(Place::Home, Place::Folder),
                 vec![leaf(&path).to_string()],
             ),
@@ -554,6 +557,9 @@ impl App {
 
     /// `Text Document` and so on. Asking Windows every time would be slow.
     pub fn kind(&self, entry: &Entry) -> Rc<str> {
+        if let Some(kind) = entry.network_kind() {
+            return kind.into();
+        }
         let key = if entry.is_folder() {
             "\\".to_string()
         } else {
@@ -606,6 +612,13 @@ impl App {
     }
 
     fn begin(&self, work: Work, way: Way, after: After) {
+        // Windows does not let anybody move or delete a file that plays.
+        if !matches!(
+            work,
+            Work::Files(Operation::Copy { .. }) | Work::Compress { .. }
+        ) {
+            self.each(|f| f.stop_media());
+        }
         let number = self.number();
         workers::work(&self.post, number, work.clone());
         let job = Job { work, way, after };

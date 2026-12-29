@@ -138,13 +138,15 @@ impl Frame {
         let some = pane.ready() && pane.marked() > 0;
         let folder = pane.place.folder().is_some();
         let real = !matches!(pane.place, Place::RecycleBin | Place::Zip { .. });
+        // Drives, computers and shares are not files that could go elsewhere.
+        let top = pane.place == Place::Home || pane.on_network();
         match command {
             Command::Back => !pane.back.is_empty(),
             Command::Forward => !pane.forward.is_empty(),
             Command::Up => pane.place != Place::Home,
-            Command::Cut | Command::Delete => some && real && pane.place != Place::Home,
+            Command::Cut | Command::Delete => some && real && !top,
             Command::Copy => some && real,
-            Command::Rename => some && real && pane.place != Place::Home,
+            Command::Rename => some && real && !top,
             Command::Paste | Command::PasteLinks => folder && clipboard::has_files(),
             Command::NewFolder | Command::NewFile(_) => folder,
             Command::Restore | Command::Erase => some,

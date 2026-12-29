@@ -90,7 +90,7 @@ impl Sheet for Properties {
         let single = entries.first().filter(|_| self.paths.len() == 1);
         let drive = single.and_then(|e| e.extra.as_deref());
         let kind = match (single, drive) {
-            (_, Some(Extra::Drive { kind, .. })) => (*kind).to_string(),
+            (_, Some(Extra::Drive { kind, .. } | Extra::Network(kind))) => (*kind).to_string(),
             (Some(e), _) => self.app.kind(e).to_string(),
             _ => {
                 let folders = entries.iter().filter(|e| e.is_folder()).count();
@@ -268,7 +268,7 @@ pub fn open(app: &Rc<App>, owner: &Window, paths: Vec<String>) {
         }
         tell(&|f| f.entries = Some(entries.clone()));
         for (e, path) in entries.iter().zip(&paths) {
-            if e.is_drive() {
+            if e.is_drive() || e.network_kind().is_some() {
                 break;
             }
             let more = if e.is_folder() {

@@ -337,6 +337,20 @@ pub enum Area {
     Overflow,
 }
 
+/// How an icon that has a GUID is remembered. The bytes are as in memory.
+pub fn guid_id(guid: &[u8; 16]) -> String {
+    guid.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// How any other icon is remembered: its program, and its number there.
+pub fn window_id(program: &str, number: u32) -> String {
+    format!("{program}|{number}")
+}
+
+fn has(list: &[String], id: &str) -> bool {
+    list.iter().any(|i| i.eq_ignore_ascii_case(id))
+}
+
 /// Which icons are on the bar and which are tucked away. Identities are kept
 /// for apps that are not running, so the layout survives restarts.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -377,13 +391,13 @@ impl TrayOrder {
     /// Icons never seen before join the end of the bar.
     pub fn split(&mut self, running: &[String]) -> (Vec<usize>, Vec<usize>) {
         for id in running {
-            if !self.visible.contains(id) && !self.overflow.contains(id) {
+            if !has(&self.visible, id) && !has(&self.overflow, id) {
                 self.visible.push(id.clone());
             }
         }
         let pick = |list: &[String]| {
             list.iter()
-                .filter_map(|id| running.iter().position(|r| r == id))
+                .filter_map(|id| running.iter().position(|r| r.eq_ignore_ascii_case(id)))
                 .collect()
         };
         (pick(&self.visible), pick(&self.overflow))
@@ -391,14 +405,14 @@ impl TrayOrder {
 
     /// Move an icon so that it sits before `before`, or last if `None`.
     pub fn place(&mut self, id: &str, area: Area, before: Option<&str>) {
-        if before == Some(id) {
+        if before.is_some_and(|b| b.eq_ignore_ascii_case(id)) {
             return;
         }
-        self.visible.retain(|i| i != id);
-        self.overflow.retain(|i| i != id);
+        self.visible.retain(|i| !i.eq_ignore_ascii_case(id));
+        self.overflow.retain(|i| !i.eq_ignore_ascii_case(id));
         let list = self.list(area);
         let at = before
-            .and_then(|b| list.iter().position(|i| i == b))
+            .and_then(|b| list.iter().position(|i| i.eq_ignore_ascii_case(b)))
             .unwrap_or(list.len());
         list.insert(at, id.to_string());
     }
