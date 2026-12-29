@@ -1,5 +1,7 @@
 # Testing
 
+Everything runs locally. The repository has no GitHub workflows.
+
 ## Automated
 
 ```powershell
@@ -24,7 +26,7 @@ cargo build --release
 .\scripts\harness.ps1 -Bin target\release -Out harness -Disposable
 ```
 
-No workflow runs this, because it takes about 15 minutes of GitHub Actions time. The `harness-results` branch has the report of the last run there, from 29 December 2026.
+The `harness-results` branch has the report of the last run on a GitHub machine, from 29 December 2026.
 
 ## On a desktop computer, next to Explorer, 29 December 2026
 
