@@ -114,7 +114,9 @@ The recovery hotkey, one crash and restart, and recovery after two failed starts
 - Monitors with different scaling, hot plug and docking.
 - Choosing another sound output, muting and volume keys.
 - Joining and leaving Wi-Fi networks.
-- Signing in to another computer, and computers other than the test machine itself in the network list.
+- Computers showing up under Network. Neither test machine had any in Windows' own list. Listing and opening the shares of a computer by its address works.
+- Signing in to another computer that asks for a password.
+- Hearing sound. Playback was tried muted, and the disposable machine never got past the start of a file.
 - Files on network drives, USB sticks and phones, and permissions that need an administrator.
 - Dropping files on apps, and whether dragged pins and tray icons keep their new place after a restart.
 - **Update and shut down** and **Update and restart**. The menu shows them only when Windows has an update waiting for a restart, and the machine had none.
