@@ -21,7 +21,7 @@ use crate_win::folders::{self, Contents};
 use crate_win::window::{self, Kind, OwnedWindow, Window};
 use crate_win::{clipboard, dragdrop, Result};
 
-use crate::app::{After, App};
+use crate::app::{written_out, After, App};
 use crate::chrome::{Chrome, Hit, SideRow, Wish};
 use crate::command::place_of;
 use crate::pane::{usual_look, Pane};
@@ -364,6 +364,7 @@ impl Frame {
     }
 
     fn new_pane(&self, place: Place) -> Pane {
+        let place = written_out(place);
         let look = self.look_for(&place);
         Pane::new(self.app.number(), place, look)
     }
@@ -559,6 +560,7 @@ impl Frame {
     // ---- Going places ----
 
     pub fn go(&self, place: Place) {
+        let place = written_out(place);
         self.end_typing(false);
         let look = self.look_for(&place);
         let id = {

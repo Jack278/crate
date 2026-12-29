@@ -297,9 +297,11 @@ pub fn run(operation: &Operation) -> Result<Vec<Change>> {
         match operation {
             Operation::Copy { files, to } => {
                 // Copying onto itself makes "name - Copy", as Explorer does.
-                let same = files
-                    .iter()
-                    .any(|f| Path::new(f).parent() == Some(Path::new(to)));
+                let to_long = crate::folders::long_path(to);
+                let same = files.iter().any(|f| {
+                    let from = crate_common::files::place::parent(&crate::folders::long_path(f));
+                    from.is_some_and(|p| p.eq_ignore_ascii_case(&to_long))
+                });
                 let keep = if same { FOF_RENAMEONCOLLISION } else { flags };
                 op.SetOperationFlags(flags | keep)?;
                 op.CopyItems(&items(files)?, &folder(to)?)?;

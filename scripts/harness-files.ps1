@@ -71,6 +71,13 @@ Set-Clipboard -Path "$test\b.txt"
 Click 600 400; Start-Sleep -Milliseconds 500; Keys 0x11, 0x56; Start-Sleep 3; Shot "120-desktop-paste"
 Check "Ctrl+V puts a file on the desktop" (Test-Path "$([Environment]::GetFolderPath('Desktop'))\b.txt")
 
+Click 600 400 -Right; Start-Sleep 1; Shot "123-desktop-menu"
+"desktop menu: $([Menus]::Open())" | Record
+Check "the desktop menu opens" ([Menus]::Open() -match "Paste"); Escape; Escape
+Click 53 140 -Right; Start-Sleep 1; Shot "124-desktop-file-menu"
+"desktop file menu: $([Menus]::Open())" | Record
+Check "the menu of a file on the desktop opens" ([Menus]::Open() -match "Cut \| Copy \| Rename \| Delete.*Properties"); Escape; Escape
+
 Section "file manager: speed"
 End-Apps
 Remove-Item "$logs\files.log" -ErrorAction SilentlyContinue

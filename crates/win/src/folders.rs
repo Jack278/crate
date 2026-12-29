@@ -19,7 +19,7 @@ use windows::Win32::Globalization::{
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
 use windows::Win32::Storage::FileSystem::{
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetVolumeInformationW,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives, GetLongPathNameW, GetVolumeInformationW,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, IPersistFile, CLSCTX_INPROC_SERVER, STGM_READ,
@@ -36,6 +36,23 @@ use windows::Win32::UI::Shell::{
 
 use crate::sync::Handle;
 use crate::text::{from_wide, Wide};
+
+/// Some programs still pass paths such as `C:\PROGRA~1`. Write them out, so
+/// that one folder only ever has one path.
+pub fn long_path(path: &str) -> String {
+    // Asking about a server that is away would take seconds.
+    if !path.contains('~') || path.starts_with(r"\\") {
+        return path.into();
+    }
+    let short = Wide::new(path);
+    let mut long = vec![0u16; 32_768];
+    // SAFETY: `short` is live, and the buffer's length travels with it.
+    let length = unsafe { GetLongPathNameW(short.ptr(), Some(&mut long)) } as usize;
+    if length == 0 || length >= long.len() {
+        return path.into();
+    }
+    from_wide(&long)
+}
 
 fn ticks(t: FILETIME) -> u64 {
     (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
@@ -500,6 +517,16 @@ pub fn read_text(path: &str, most: u64) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_paths_are_written_out() {
+        assert_eq!(long_path(r"C:\Windows"), r"C:\Windows");
+        assert_eq!(long_path(r"C:\nothing~1\here"), r"C:\nothing~1\here");
+        // A drive can have short names turned off.
+        if std::path::Path::new(r"C:\PROGRA~1").exists() {
+            assert_eq!(long_path(r"C:\PROGRA~1"), r"C:\Program Files");
+        }
+    }
 
     struct Folder(std::path::PathBuf);
 

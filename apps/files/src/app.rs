@@ -270,10 +270,12 @@ impl App {
                     self.bring(place, Vec::new());
                 }
                 Request::Select(path) => {
+                    let path = folders::long_path(&path);
                     let place = parent(&path).map_or(Place::Home, Place::Folder);
                     self.bring(place, vec![leaf(&path).to_string()]);
                 }
                 Request::Properties(paths) => {
+                    let paths = paths.iter().map(|p| folders::long_path(p)).collect();
                     let owner = self.front().map_or(Window::none(), |f| f.window());
                     properties::open(self, &owner, paths);
                 }
@@ -292,6 +294,7 @@ impl App {
 
     /// Show a place for another program: in the current window or a new one.
     fn bring(self: &Rc<Self>, place: Place, names: Vec<String>) {
+        let place = written_out(place);
         // A path to a file means that file in its folder.
         let (place, names) = match place {
             Place::Folder(path) if Path::new(&path).is_file() => (
@@ -814,6 +817,18 @@ impl App {
             _ => return None,
         }
         Some(0)
+    }
+}
+
+/// The same place, without short names in its path.
+pub fn written_out(place: Place) -> Place {
+    match place {
+        Place::Folder(path) => Place::Folder(folders::long_path(&path)),
+        Place::Zip { file, inside } => Place::Zip {
+            file: folders::long_path(&file),
+            inside,
+        },
+        place => place,
     }
 }
 
