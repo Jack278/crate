@@ -50,6 +50,16 @@ name = "crate-resources"
 version = "0.1.0"
 
 [[package]]
+name = "crate-settings"
+version = "0.1.0"
+dependencies = [
+ "crate-common",
+ "crate-resources",
+ "crate-ui",
+ "crate-win",
+]
+
+[[package]]
 name = "crate-setup"
 version = "0.1.0"
 dependencies = [
@@ -73,6 +83,15 @@ version = "0.1.0"
 dependencies = [
  "crate-common",
  "crate-resources",
+ "crate-ui",
+ "crate-win",
+]
+
+[[package]]
+name = "crate-ui"
+version = "0.1.0"
+dependencies = [
+ "crate-common",
  "crate-win",
 ]
 

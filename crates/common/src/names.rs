@@ -5,16 +5,18 @@ pub const TASKBAR_EXE: &str = "crate-taskbar.exe";
 pub const LAUNCHER_EXE: &str = "crate-launcher.exe";
 pub const DESKTOP_EXE: &str = "crate-desktop.exe";
 pub const INDEXER_EXE: &str = "crate-indexer.exe";
+pub const SETTINGS_EXE: &str = "crate-settings.exe";
 pub const SETUP_EXE: &str = "crate-setup.exe";
 pub const PROBE_EXE: &str = "crate-probe.exe";
 
 /// Every executable that makes up an installation.
-pub const ALL_EXES: [&str; 7] = [
+pub const ALL_EXES: [&str; 8] = [
     SHELL_CORE_EXE,
     TASKBAR_EXE,
     LAUNCHER_EXE,
     DESKTOP_EXE,
     INDEXER_EXE,
+    SETTINGS_EXE,
     SETUP_EXE,
     PROBE_EXE,
 ];
@@ -26,7 +28,10 @@ pub const INDEXER_TITLE: &str = "Crate file name index";
 pub const OPEN_START_MESSAGE: &str = "Crate.OpenStart";
 /// Broadcast after another process changed the taskbar's pinned apps.
 pub const PINS_MESSAGE: &str = "Crate.PinsChanged";
+/// Broadcast after Crate Settings saved a change.
+pub const SETTINGS_MESSAGE: &str = "Crate.SettingsChanged";
 /// Settings files shared between processes.
+pub const SETTINGS: &str = "settings";
 pub const TASKBAR_PINS: &str = "taskbar-pins";
 
 /// Set by the taskbar once its first frame is on screen.
@@ -35,6 +40,10 @@ pub const TASKBAR_READY_EVENT: &str = r"Local\Crate.Taskbar.Ready";
 pub const STOP_EVENT: &str = r"Local\Crate.Stop";
 /// Only one shell-core may run per session.
 pub const CORE_SINGLETON: &str = r"Local\Crate.ShellCore";
+
+/// Only one settings window may be open per session.
+pub const SETTINGS_SINGLETON: &str = r"Local\Crate.Settings";
+pub const SETTINGS_CLASS: &str = "Crate.Settings";
 
 /// The per-user key that Winlogon reads to decide which shell to start.
 pub const WINLOGON_KEY: &str = r"Software\Microsoft\Windows NT\CurrentVersion\Winlogon";

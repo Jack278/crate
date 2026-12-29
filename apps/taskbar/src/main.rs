@@ -11,13 +11,13 @@ mod app;
 #[cfg(windows)]
 mod bar;
 #[cfg(windows)]
+mod bubble;
+#[cfg(windows)]
 mod flyout;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]
 mod toast;
-#[cfg(windows)]
-mod ui;
 #[cfg(windows)]
 mod worker;
 

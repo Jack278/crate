@@ -1,11 +1,14 @@
-//! A very small toolkit for flyouts. A flyout is a list of elements with
-//! positions. The same list is used for drawing and for finding out what was
-//! clicked, so the two can never disagree.
+//! A very small toolkit for flyouts and settings. A panel is a list of
+//! elements with positions. The same list is used for drawing and for finding
+//! out what was clicked, so the two can never disagree.
+
+#![forbid(unsafe_code)]
+#![cfg(windows)]
 
 use std::rc::Rc;
 
 use crate_common::layout::{scale, Rect};
-use crate_win::draw::{Align, Canvas, Font, Image};
+use crate_win::draw::{Align, Canvas, Colour, Font, Image};
 use crate_win::theme::Theme;
 
 #[derive(Debug, Clone)]
@@ -38,6 +41,22 @@ pub enum Widget {
     },
     Picture(Option<Rc<Image>>),
     Card,
+    /// A quiet background behind several other elements.
+    Box,
+    /// One of several choices, side by side.
+    Choice {
+        text: String,
+        on: bool,
+    },
+    Swatch {
+        colour: Colour,
+        on: bool,
+    },
+    Switch(bool),
+    /// A place that can be picked on a small drawing of the screen.
+    Spot(bool),
+    /// A plain filled shape.
+    Fill(Colour),
 }
 
 pub struct Element<A> {
@@ -211,7 +230,7 @@ pub fn draw<A>(c: &Canvas, t: &Theme, dpi: u32, elements: &[Element<A>], hover: 
             }
             Widget::Button { text, strong } => {
                 let (fill, colour) = if *strong {
-                    (t.accent, crate_win::draw::Colour(0xFFFFFF, 1.0))
+                    (t.accent, t.on_accent)
                 } else {
                     (t.field, t.text)
                 };
@@ -291,6 +310,52 @@ pub fn draw<A>(c: &Canvas, t: &Theme, dpi: u32, elements: &[Element<A>], hover: 
                 }
             }
             Widget::Card => c.fill(a, radius, if hot { t.active } else { t.hover }),
+            Widget::Box => c.fill(a, px(8) as f32, t.hover),
+            Widget::Choice { text, on } => {
+                let (fill, colour) = match (on, hot) {
+                    (true, _) => (t.accent, t.on_accent),
+                    (false, true) => (t.active, t.text),
+                    (false, false) => (t.field, t.text),
+                };
+                c.fill(a, radius, fill);
+                c.text(text, a, Align::Centre, Font::Normal, colour);
+            }
+            Widget::Swatch { colour, on } => {
+                if *on || hot {
+                    let ring = if *on { t.text } else { t.muted };
+                    c.outline(a, a.width() as f32 / 2.0, px(2) as f32, ring);
+                }
+                let dot = a.inset(px(5));
+                c.fill(dot, dot.width() as f32 / 2.0, *colour);
+            }
+            Widget::Switch(on) => {
+                let round = a.height() as f32 / 2.0;
+                let knob = a.height() - px(8);
+                let left = if *on {
+                    a.right - px(4) - knob
+                } else {
+                    a.left + px(4)
+                };
+                let knob = Rect {
+                    left,
+                    right: left + knob,
+                    top: a.top + px(4),
+                    bottom: a.bottom - px(4),
+                };
+                let track = if *on { t.accent } else { t.field };
+                c.fill(a, round, track.fade(if hot { 0.85 } else { 1.0 }));
+                let colour = if *on { t.on_accent } else { t.muted };
+                c.fill(knob, knob.width() as f32 / 2.0, colour);
+            }
+            Widget::Spot(on) => {
+                let fill = match (on, hot) {
+                    (true, _) => t.accent,
+                    (false, true) => t.active,
+                    (false, false) => t.field,
+                };
+                c.fill(a, px(4) as f32, fill);
+            }
+            Widget::Fill(colour) => c.fill(a, px(3) as f32, *colour),
         }
     }
 }

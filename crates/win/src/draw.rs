@@ -81,6 +81,8 @@ pub enum Font {
     Normal,
     Strong,
     Large,
+    /// The name of a page.
+    Title,
     /// Windows 11's own symbol font. Use the constants in `glyph`.
     Icon,
 }
@@ -103,6 +105,17 @@ pub mod glyph {
     pub const POWER: &str = "\u{E7E8}";
     pub const CALCULATOR: &str = "\u{E8EF}";
     pub const APP: &str = "\u{E737}";
+    pub const BACK: &str = "\u{E72B}";
+    pub const RENAME: &str = "\u{E8AC}";
+    pub const USER: &str = "\u{E77B}";
+    pub const COLOUR: &str = "\u{E790}";
+    pub const TASKBAR: &str = "\u{E90E}";
+    pub const START: &str = "\u{ECA5}";
+    pub const SYSTEM: &str = "\u{E770}";
+    pub const CLOCK: &str = "\u{E823}";
+    pub const UPDATE: &str = "\u{E895}";
+    pub const UNDO: &str = "\u{E7A7}";
+    pub const NEXT: &str = "\u{E76C}";
 }
 
 /// The graphics card, shared by every window in the process.
@@ -179,6 +192,24 @@ impl Factory {
         self.composited
     }
 
+    /// How large some text is, in pixels. Slower than `Canvas::width`, but works
+    /// before there is a window to draw in.
+    pub fn measure(&self, text: &str, font: Font, dpi: u32) -> Result<(i32, i32)> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let formats = Formats::new(&self.text, dpi as f32 / 96.0)?;
+        let mut metrics = DWRITE_TEXT_METRICS::default();
+        // SAFETY: the string is passed with its length and `metrics` is live.
+        unsafe {
+            self.text
+                .CreateTextLayout(&units, formats.get(font), 100_000.0, 10_000.0)?
+                .GetMetrics(&mut metrics)?;
+        }
+        Ok((
+            metrics.widthIncludingTrailingWhitespace.ceil() as i32,
+            metrics.height.ceil() as i32,
+        ))
+    }
+
     /// Forget the graphics device after it was lost, so the next canvas makes
     /// a new one.
     fn lose_device(&self) {
@@ -202,6 +233,7 @@ struct Formats {
     normal: IDWriteTextFormat,
     strong: IDWriteTextFormat,
     large: IDWriteTextFormat,
+    title: IDWriteTextFormat,
     icon: IDWriteTextFormat,
 }
 
@@ -237,6 +269,7 @@ impl Formats {
             normal: make(ui, DWRITE_FONT_WEIGHT_NORMAL, 14.0)?,
             strong: make(ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 14.0)?,
             large: make(ui, DWRITE_FONT_WEIGHT_NORMAL, 20.0)?,
+            title: make(ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 26.0)?,
             icon: make(w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, 16.0)?,
         })
     }
@@ -247,6 +280,7 @@ impl Formats {
             Font::Normal => &self.normal,
             Font::Strong => &self.strong,
             Font::Large => &self.large,
+            Font::Title => &self.title,
             Font::Icon => &self.icon,
         }
     }

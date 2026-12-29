@@ -3,9 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use crate_common::layout::{bar_rect, scale, Rect};
-use crate_common::names::Mode;
+use crate_common::layout::{placed, scale, Rect};
 use crate_common::notify::Notification;
+use crate_common::settings::{Edge, Place};
 use crate_win::draw::{glyph, Align, Font, Painter};
 use crate_win::monitor;
 use crate_win::window::{self, Handler, Kind, Message, OwnedWindow, Window};
@@ -77,16 +77,14 @@ impl Toasts {
         let Some(m) = monitors.first() else { return };
         self.dpi.set(m.dpi);
         let px = |v| scale(v, m.dpi);
-        let bar = match app.mode {
-            Mode::Shell => bar_rect(m.area, m.dpi),
-            Mode::Alongside => bar_rect(m.work, m.dpi),
+        // In the corner nearest to the clock.
+        let corner = match app.settings.get().bar_edge {
+            Edge::Top => (Place::End, Place::Start),
+            Edge::Left => (Place::Start, Place::End),
+            Edge::Bottom | Edge::Right => (Place::End, Place::End),
         };
-        window.show_at(Rect {
-            left: m.area.right - px(WIDTH + GAP),
-            top: bar.top - px(HEIGHT + GAP),
-            right: m.area.right - px(GAP),
-            bottom: bar.top - px(GAP),
-        });
+        let size = (px(WIDTH), px(HEIGHT));
+        window.show_at(placed(app.free_area(m), size, corner, px(GAP)));
         window.start_timer(TIMER_NEXT, SHOW_MS, 200);
     }
 

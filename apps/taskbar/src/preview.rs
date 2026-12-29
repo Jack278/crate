@@ -3,7 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 
-use crate_common::layout::{scale, Rect};
+use crate_common::layout::{popup_rect, scale, Rect};
 use crate_win::draw::{glyph, Align, Font, Painter};
 use crate_win::monitor::Monitor;
 use crate_win::shell::{AppWindow, Thumbnail};
@@ -86,7 +86,9 @@ impl Preview {
 
     /// Show the windows of one app above `button`, given in screen pixels.
     pub fn show(&self, windows: &[AppWindow], button: Rect, monitor: Monitor) {
-        let Some(own) = self.window.get() else { return };
+        let (Some(own), Some(app)) = (self.window.get(), self.app.upgrade()) else {
+            return;
+        };
         own.stop_timer(TIMER_HIDE);
         self.dpi.set(monitor.dpi);
         let px = |v| scale(v, monitor.dpi);
@@ -95,11 +97,6 @@ impl Preview {
         let count = windows.len() as i32;
         let width = px(PAD) + count * px(CARD + PAD);
         let height = px(PAD + TITLE + PICTURE + PAD);
-        let middle = (button.left + button.right) / 2;
-        let left = (middle - width / 2)
-            .min(monitor.area.right - width - px(PAD))
-            .max(monitor.area.left + px(PAD));
-        let bottom = button.top - px(PAD);
         // The old pictures must go before the new layout is shown.
         self.shown.take();
         self.hover.set(None);
@@ -126,12 +123,14 @@ impl Preview {
             })
             .collect();
         self.shown.replace(shown);
-        own.show_at(Rect {
-            left,
-            top: bottom - height,
-            right: left + width,
-            bottom,
-        });
+        let edge = app.settings.get().bar_edge;
+        own.show_at(popup_rect(
+            button,
+            (width, height),
+            monitor.area,
+            edge,
+            px(PAD),
+        ));
     }
 
     /// The mouse left the button. Close unless it arrives here soon.

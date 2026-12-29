@@ -1,0 +1,19 @@
+[package]
+name = "crate-settings"
+description = "Crate Settings: the look, the taskbar and Start"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+crate-common.workspace = true
+crate-ui.workspace = true
+crate-win.workspace = true
+
+[build-dependencies]
+crate-resources.workspace = true
+
+[lints]
+workspace = true

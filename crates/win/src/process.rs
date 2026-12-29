@@ -19,8 +19,8 @@ use windows::Win32::System::Threading::{
     CreateProcessW, GetCurrentProcess, GetCurrentThread, GetExitCodeProcess, GetProcessTimes,
     OpenProcess, OpenProcessToken, QueryFullProcessImageNameW, ResumeThread, SetThreadPriority,
     TerminateProcess, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, PROCESS_CREATION_FLAGS,
-    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, STARTUPINFOW,
-    THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
+    PROCESS_INFORMATION, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    STARTUPINFOW, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
 };
 
 use crate::sync::{Handle, Waitable};
@@ -147,6 +147,12 @@ pub fn sibling(exe: &str) -> std::io::Result<PathBuf> {
     Ok(std::env::current_exe()?.with_file_name(exe))
 }
 
+/// Open Crate Settings at one of its pages.
+pub fn open_settings(page: &str) -> Result<()> {
+    let exe = sibling(crate_common::names::SETTINGS_EXE)?;
+    launch(&format!("\"{}\" {page}", exe.display())).map(drop)
+}
+
 /// The real Explorer, by full path so nothing on PATH can stand in for it.
 pub fn explorer_path() -> PathBuf {
     let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
@@ -180,6 +186,15 @@ pub(crate) fn open(pid: u32) -> Option<Handle> {
     unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }
         .ok()
         .map(Handle::own)
+}
+
+/// End a process at once. It gets no chance to save anything.
+pub fn end(pid: u32) -> Result<()> {
+    // SAFETY: takes plain values. The handle is owned and closed here.
+    unsafe {
+        let process = Handle::own(OpenProcess(PROCESS_TERMINATE, false, pid)?);
+        TerminateProcess(process.raw(), 1)
+    }
 }
 
 /// The full path of a running process, if we may see it.
