@@ -1,6 +1,6 @@
 # Testing
 
-Everything runs locally. The repository has no GitHub workflows.
+Run these locally. The GitHub workflows "Build and test" and "Windows 11" never start by themselves: use **Run workflow** on the Actions page.
 
 ## Automated
 
@@ -26,7 +26,7 @@ cargo build --release
 .\scripts\harness.ps1 -Bin target\release -Out harness -Disposable
 ```
 
-The `harness-results` branch has the report of the last run on a GitHub machine, from 29 December 2026.
+The "Windows 11" workflow does this on a GitHub machine when somebody starts it, and replaces the `harness-results` branch with its report. A run takes about 16 minutes.
 
 ## On a desktop computer, next to Explorer, 29 December 2026
 
