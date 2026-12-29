@@ -24,7 +24,7 @@ cargo build --release
 .\scripts\harness.ps1 -Bin target\release -Out harness -Disposable
 ```
 
-The "Windows 11" workflow does this for every pull request and replaces the `harness-results` branch with the latest report. A run takes about 15 minutes of GitHub Actions time.
+No workflow runs this, because it takes about 15 minutes of GitHub Actions time. The `harness-results` branch has the report of the last run there, from 29 December 2026.
 
 ## On a desktop computer, next to Explorer, 29 December 2026
 

@@ -1,7 +1,7 @@
 # Runs Crate on a disposable Windows machine and records what happens.
 #
 # It ends Explorer and changes the shell setting, so never run it on a computer
-# you care about. The "Windows 11" workflow runs it on a throwaway machine.
+# you care about. Use a virtual machine that you can throw away.
 
 param(
     [Parameter(Mandatory)] [string] $Bin,
