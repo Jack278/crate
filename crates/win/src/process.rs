@@ -153,6 +153,18 @@ pub fn open_settings(page: &str) -> Result<()> {
     launch(&format!("\"{}\" {page}", exe.display())).map(drop)
 }
 
+/// Open Crate's file manager, with its own arguments.
+pub fn open_files(arguments: &[&str]) -> Result<()> {
+    let exe = sibling(crate_common::names::FILES_EXE)?;
+    let mut line = format!("\"{}\"", exe.display());
+    for a in arguments {
+        // A path like C:\ would otherwise end in \" and swallow the quote.
+        let a = a.strip_suffix('\\').unwrap_or(a);
+        line.push_str(&format!(" \"{a}\""));
+    }
+    launch(&line).map(drop)
+}
+
 /// The real Explorer, by full path so nothing on PATH can stand in for it.
 pub fn explorer_path() -> PathBuf {
     let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());

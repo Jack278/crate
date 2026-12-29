@@ -16,14 +16,18 @@ use windows::Win32::Graphics::Imaging::{
     WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant, WICBitmapPaletteTypeCustom,
     WICDecodeMetadataCacheOnDemand,
 };
+use windows::Win32::Storage::FileSystem::{FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL};
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
 use windows::Win32::UI::Shell::{
-    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
-    SIIGBF_RESIZETOFIT,
+    IShellItemImageFactory, SHCreateItemFromParsingName, SHGetFileInfoW, SHGetImageList,
+    SHGetStockIconInfo, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_TYPENAME, SHGFI_USEFILEATTRIBUTES,
+    SHGSI_SYSICONINDEX, SHIL_EXTRALARGE, SHIL_JUMBO, SHIL_LARGE, SHIL_SMALL, SHSTOCKICONINFO,
+    SIID_DESKTOPPC, SIID_FOLDER, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_RESIZETOFIT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetClassLongPtrW, GetIconInfo, SendMessageTimeoutW, GCLP_HICON, HICON, ICONINFO, ICON_BIG,
-    ICON_SMALL2, SMTO_ABORTIFHUNG, WM_GETICON,
+    DestroyIcon, GetClassLongPtrW, GetIconInfo, SendMessageTimeoutW, GCLP_HICON, HICON, ICONINFO,
+    ICON_BIG, ICON_SMALL2, SMTO_ABORTIFHUNG, WM_GETICON,
 };
 
 use crate::draw::Image;
@@ -113,6 +117,101 @@ pub(crate) fn from_hicon(icon: HICON) -> Option<Image> {
     Image::new(width, height, data)
 }
 
+/// Copy a menu picture. The caller keeps ownership of it.
+pub(crate) fn from_bitmap(bitmap: HBITMAP) -> Option<Image> {
+    let (width, height, mut data) = pixels(bitmap)?;
+    if data.chunks_exact(4).all(|p| p[3] == 0) {
+        data.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+    } else if data
+        .chunks_exact(4)
+        .any(|p| p[..3].iter().any(|c| *c > p[3]))
+    {
+        premultiply(&mut data);
+    }
+    Image::new(width, height, data)
+}
+
+/// The icon that every file with this ending has, or a plain folder's. Does
+/// not touch the disk. An empty ending gives the plain file icon.
+pub fn for_type(extension: &str, folder: bool, size: i32) -> Option<Image> {
+    // Windows fills its icon list as it goes, and now and then gives nothing
+    // back if two threads ask at the same time.
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock();
+    let name = Wide::new(&match folder {
+        true => "folder".to_string(),
+        false => format!("file.{extension}"),
+    });
+    let kind = if folder {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_NORMAL
+    };
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: `info` is a live local whose size is passed.
+    unsafe {
+        let flags = SHGFI_SYSICONINDEX | SHGFI_USEFILEATTRIBUTES;
+        let bytes = size_of::<SHFILEINFOW>() as u32;
+        if SHGetFileInfoW(name.ptr(), kind, Some(&mut info), bytes, flags) == 0 {
+            return None;
+        }
+    }
+    from_system_list(info.iIcon, size)
+}
+
+/// Windows' picture for a computer, or for a folder that one shares.
+pub fn for_network(computer: bool, size: i32) -> Option<Image> {
+    let mut info = SHSTOCKICONINFO {
+        cbSize: size_of::<SHSTOCKICONINFO>() as u32,
+        ..Default::default()
+    };
+    let which = if computer {
+        SIID_DESKTOPPC
+    } else {
+        SIID_FOLDER
+    };
+    // SAFETY: `info` is a live local that says its own size. Without the flag
+    // for an icon, nothing comes back that must be freed.
+    unsafe { SHGetStockIconInfo(which, SHGSI_SYSICONINDEX, &mut info) }.ok()?;
+    from_system_list(info.iSysImageIndex, size)
+}
+
+/// An icon from the list that Windows keeps for all programs.
+fn from_system_list(index: i32, size: i32) -> Option<Image> {
+    let list = match size {
+        ..=16 => SHIL_SMALL,
+        17..=32 => SHIL_LARGE,
+        33..=48 => SHIL_EXTRALARGE,
+        _ => SHIL_JUMBO,
+    };
+    // SAFETY: the icon that comes back is ours, and is destroyed after copying.
+    unsafe {
+        let list: IImageList = SHGetImageList(list as i32).ok()?;
+        let icon = list.GetIcon(index, ILD_TRANSPARENT.0).ok()?;
+        let image = from_hicon(icon);
+        let _ = DestroyIcon(icon);
+        image
+    }
+}
+
+/// What Windows calls files with this ending, such as "Text Document".
+pub fn type_name(extension: &str, folder: bool) -> String {
+    let name = Wide::new(&format!("file.{extension}"));
+    let kind = if folder {
+        FILE_ATTRIBUTE_DIRECTORY
+    } else {
+        FILE_ATTRIBUTE_NORMAL
+    };
+    let mut info = SHFILEINFOW::default();
+    // SAFETY: as in `for_type`.
+    unsafe {
+        let flags = SHGFI_TYPENAME | SHGFI_USEFILEATTRIBUTES;
+        let bytes = size_of::<SHFILEINFOW>() as u32;
+        SHGetFileInfoW(name.ptr(), kind, Some(&mut info), bytes, flags);
+    }
+    crate::text::from_wide(&info.szTypeName)
+}
+
 /// A tray icon handle from another process, as sent over WM_COPYDATA.
 pub fn from_tray(handle: u32) -> Option<Image> {
     from_hicon(HICON(handle as i32 as isize as *mut _))
@@ -176,6 +275,21 @@ pub fn from_path(path: &str, size: i32, thumbnail: bool) -> Option<Image> {
 /// Read a picture file and shrink it to cover `width` by `height`.
 /// Needs COM on this thread.
 pub fn from_picture(path: &str, width: u32, height: u32) -> Option<Image> {
+    picture(path, |w, h| {
+        (f64::from(width) / f64::from(w)).max(f64::from(height) / f64::from(h))
+    })
+    .map(|(image, _)| image)
+}
+
+/// Like `from_picture`, but the whole picture fits into the space. Also returns
+/// its real size.
+pub fn fit_picture(path: &str, width: u32, height: u32) -> Option<(Image, (u32, u32))> {
+    picture(path, |w, h| {
+        (f64::from(width) / f64::from(w)).min(f64::from(height) / f64::from(h))
+    })
+}
+
+fn picture(path: &str, scale: impl Fn(u32, u32) -> f64) -> Option<(Image, (u32, u32))> {
     let path = Wide::new(path);
     // SAFETY: every pointer is to a live local, and the pixel buffer is sized
     // from the same width and height that are passed with it.
@@ -197,9 +311,8 @@ pub fn from_picture(path: &str, width: u32, height: u32) -> Option<Image> {
             return None;
         }
         // Never enlarge here: the graphics card does that for free.
-        let scale = (width as f64 / w as f64)
-            .max(height as f64 / h as f64)
-            .min(1.0);
+        let real = (w, h);
+        let scale = scale(w, h).min(1.0);
         let w = ((w as f64 * scale).round() as u32).clamp(1, 16_384);
         let h = ((h as f64 * scale).round() as u32).clamp(1, 16_384);
         let scaler = wic.CreateBitmapScaler().ok()?;
@@ -220,6 +333,6 @@ pub fn from_picture(path: &str, width: u32, height: u32) -> Option<Image> {
         let source: windows::Win32::Graphics::Imaging::IWICBitmapSource = converter.cast().ok()?;
         let mut data = vec![0u8; w as usize * h as usize * 4];
         source.CopyPixels(std::ptr::null(), w * 4, &mut data).ok()?;
-        Image::new(w, h, data)
+        Some((Image::new(w, h, data)?, real))
     }
 }

@@ -11,8 +11,14 @@ public static class Menus {
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetMenuString(IntPtr m, uint i, StringBuilder s, int n, uint f);
   [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern uint RegisterWindowMessage(string s);
   [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
-  // What the open menu says, or nothing if no menu is open.
+  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetWindowText(IntPtr h, StringBuilder s, int n);
+  // What the open menu says, or nothing if no menu is open. Crate's own menus
+  // say it in their title. Those of other programs are normal Windows menus.
   public static string Open() {
+    IntPtr own = FindWindow("Crate.Menu", null);
+    if (own != IntPtr.Zero && IsWindowVisible(own)) {
+      var t = new StringBuilder(2000); GetWindowText(own, t, 2000); return t.ToString();
+    }
     IntPtr h = FindWindow("#32768", null);
     if (h == IntPtr.Zero || !IsWindowVisible(h)) return "";
     IntPtr m = SendMessage(h, 0x1E1, IntPtr.Zero, IntPtr.Zero);
@@ -48,7 +54,7 @@ function Use-Settings([string[]] $lines) {
     [Menus]::SettingsChanged(); Start-Sleep 2
 }
 function Open-Start { Escape; Escape; Escape; Keys 0x5B; Start-Sleep 1; Find-Window "Crate.Launcher" }
-function End-Apps { Get-Process SystemSettings, ApplicationFrameHost, wsl, WindowsTerminal, notepad, cmd, charmap, Taskmgr, crate-settings -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2 }
+function End-Apps { Get-Process SystemSettings, ApplicationFrameHost, wsl, WindowsTerminal, notepad, cmd, charmap, Taskmgr, crate-settings, crate-files -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2 }
 
 End-Apps; EndPrompts; Escape
 
@@ -104,7 +110,7 @@ Click ($W - 44) $bar -Right; Start-Sleep 1; Enter-Text "c"; Start-Sleep 2
 $at = Find-Window "Crate.Settings"
 Check "the clock menu opens the settings" ($null -ne $at); Shot "91-settings"
 End-Apps
-foreach ($page in "taskbar", "start", "system") {
+foreach ($page in "taskbar", "start", "files", "file-actions", "system") {
     Start-Process "$Bin\crate-settings.exe" -ArgumentList $page; Start-Sleep 1
     Shot "92-settings-$page"
 }

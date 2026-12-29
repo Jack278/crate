@@ -1,9 +1,8 @@
 name: Windows 11
 
-# Runs the real shell on a throwaway Windows 11 machine. It uses more minutes
-# than the normal build, so it only runs for pull requests or on request.
+# Runs the real shell on a throwaway Windows 11 machine. It takes about
+# 16 minutes, so it only runs when somebody starts it.
 on:
-  pull_request:
   workflow_dispatch:
 
 # Write access is only for the `harness-results` branch.

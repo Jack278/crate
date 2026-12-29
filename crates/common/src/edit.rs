@@ -54,6 +54,30 @@ impl TextField {
         self.cursor
     }
 
+    /// Put the cursor somewhere, as a mouse click does.
+    pub fn place(&mut self, at: usize, select: bool) {
+        self.cursor = at.min(self.text.len());
+        if !select {
+            self.anchor = self.cursor;
+        }
+    }
+
+    /// Where the cursor would go for a click this far into the text.
+    pub fn nearest(&self, x: i32, width: impl Fn(&str) -> i32) -> usize {
+        // Widths only grow, so look for the place by halving.
+        let (mut low, mut high) = (0, self.text.len());
+        while low < high {
+            let middle = (low + high) / 2;
+            let (a, b) = (width(&self.before(middle)), width(&self.before(middle + 1)));
+            if (a + b) / 2 < x {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
+
     pub fn select_all(&mut self) {
         self.anchor = 0;
         self.cursor = self.text.len();
@@ -138,6 +162,20 @@ impl TextField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_click_goes_to_the_nearest_gap() {
+        let mut f = TextField::new("abcd");
+        let width = |t: &str| t.len() as i32 * 10;
+        let at: Vec<usize> = [-5, 4, 6, 24, 26, 99]
+            .iter()
+            .map(|x| f.nearest(*x, width))
+            .collect();
+        assert_eq!(at, [0, 0, 1, 2, 3, 4]);
+        f.place(1, false);
+        f.place(3, true);
+        assert_eq!(f.selected(), "bc");
+    }
 
     #[test]
     fn typing_and_deleting() {

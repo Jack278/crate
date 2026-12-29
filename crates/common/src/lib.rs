@@ -8,8 +8,10 @@
 pub mod calc;
 pub mod clock;
 pub mod edit;
+pub mod files;
 pub mod grid;
 pub mod groups;
+pub mod import;
 pub mod index;
 pub mod layout;
 pub mod log;

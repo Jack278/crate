@@ -1,7 +1,7 @@
 # Runs Crate on a disposable Windows machine and records what happens.
 #
 # It ends Explorer and changes the shell setting, so never run it on a computer
-# you care about. The "Windows 11" workflow runs it on a throwaway machine.
+# you care about. Use a virtual machine that you can throw away.
 
 param(
     [Parameter(Mandatory)] [string] $Bin,
@@ -167,6 +167,24 @@ Section "probe under Explorer"
 Start-Sleep 3
 Shot "01-explorer"
 
+Section "import from Windows"
+$own = "$env:LOCALAPPDATA\Crate"
+$lists = "taskbar-pins", "start-pins", "tray" | ForEach-Object { "$own\$_.txt" }
+# One icon that Windows shows and one that it hides, as it would write them.
+$icons = "HKCU:\Control Panel\NotifyIconSettings"
+New-Item -Force "$icons\1111", "$icons\2222" | Out-Null
+Set-ItemProperty "$icons\1111" ExecutablePath "{6D809377-6AF0-444B-8957-A3773F02200E}\Shown\shown.exe"
+Set-ItemProperty "$icons\1111" UID 7 -Type DWord
+Set-ItemProperty "$icons\1111" IsPromoted 1 -Type DWord
+Set-ItemProperty "$icons\2222" ExecutablePath "C:\Hidden\hidden.exe"
+Set-ItemProperty "$icons\2222" UID 8 -Type DWord
+& "$Bin\crate-setup.exe" import 2>&1 | Record
+$lists | Where-Object { Test-Path $_ } | ForEach-Object { "--- $_" | Record; Get-Content $_ | Record }
+"$(if ((Get-Content $lists[0] -ErrorAction SilentlyContinue) -match 'crate-files.exe') { 'PASS' } else { 'FAIL' }) taskbar pins copied, File Explorer as Crate's" | Record
+"$(if (@(Get-Content $lists[1] -ErrorAction SilentlyContinue).Count -gt 0) { 'PASS' } else { 'FAIL' }) Start pins copied" | Record
+$tray = @(Get-Content $lists[2] -ErrorAction SilentlyContinue)
+"$(if ($tray -contains "+$env:ProgramFiles\Shown\shown.exe|7" -and $tray -contains '-C:\Hidden\hidden.exe|8') { 'PASS' } else { 'FAIL' }) tray icons copied" | Record
+
 Section "alongside"
 Start-Process notepad
 Start-Process "$Bin\crate-shell-core.exe" -ArgumentList "--alongside"
@@ -175,6 +193,8 @@ Shot "02-alongside"
 & "$Bin\crate-probe.exe" budget 20 2>&1 | Record
 StopAll
 ShowLogs "alongside"
+# The checks below expect a new user.
+Remove-Item ($lists + "$own\settings.txt") -ErrorAction SilentlyContinue
 
 Section "shell mode, Explorer ended"
 Set-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon" AutoRestartShell 0
@@ -192,7 +212,7 @@ Shot "03-shell"
 Start-Sleep 3
 Shot "04-shell-store"
 
-foreach ($more in "extra", "features") { . "$PSScriptRoot\harness-$more.ps1" }
+foreach ($more in "extra", "features", "files") { . "$PSScriptRoot\harness-$more.ps1" }
 
 Section "idle budget, 60 s"
 Start-Sleep 20

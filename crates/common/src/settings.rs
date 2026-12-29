@@ -1,6 +1,8 @@
 //! What the user can change in Crate Settings. Saved as `name=value` lines, so
 //! that a missing, unknown or damaged line only loses that one choice.
 
+use crate::files::views::View;
+
 macro_rules! choice {
     ($(#[$note:meta])* $name:ident { $first:ident = $first_text:literal, $($item:ident = $text:literal),+ $(,)? }) => {
         $(#[$note])*
@@ -50,6 +52,67 @@ choice!(Accent {
     Grey = "grey",
 });
 
+choice!(
+    /// What a new file manager window shows.
+    Opening { Home = "home", Downloads = "downloads", Documents = "documents", LastTabs = "last-tabs" }
+);
+
+macro_rules! switches {
+    ($($(#[$note:meta])* $name:ident = $word:literal, $first:literal;)+) => {
+        /// How the file manager shows files and what it does with them.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Files {
+            /// The view for folders without a choice of their own.
+            pub view: View,
+            pub opening: Opening,
+            $($(#[$note])* pub $name: bool,)+
+        }
+
+        impl Default for Files {
+            fn default() -> Self {
+                Self { view: View::Details, opening: Opening::Home, $($name: $first,)+ }
+            }
+        }
+
+        impl Files {
+            fn set(&mut self, name: &str, on: bool) {
+                match name {
+                    $($word => self.$name = on,)+
+                    _ => {}
+                }
+            }
+
+            fn switches(&self) -> Vec<(&'static str, bool)> {
+                vec![$(($word, self.$name)),+]
+            }
+        }
+    };
+}
+
+switches! {
+    /// Show the ending of file names, such as `.txt`.
+    extensions = "file-extensions", true;
+    /// Renaming can change the ending too.
+    edit_extensions = "file-edit-extensions", true;
+    hidden = "file-hidden", false;
+    system = "file-system", false;
+    checkboxes = "file-checkboxes", false;
+    compact = "file-compact", false;
+    /// Add up what is inside every folder on this computer's own drives.
+    folder_sizes = "file-folder-sizes", true;
+    folders_first = "file-folders-first", true;
+    single_click = "file-single-click", false;
+    confirm_delete = "file-confirm-delete", false;
+    /// Folders opened by other programs become a tab, not a window.
+    in_tabs = "file-in-tabs", true;
+    /// Remember the view and order of each folder.
+    remember_views = "file-remember-views", true;
+    /// Keep files that were opened recently on the home page.
+    recent = "file-recent", true;
+    /// Open the folders that other programs show in Explorer.
+    take_folders = "file-take-folders", true;
+}
+
 impl Edge {
     /// Whether the bar runs from top to bottom.
     pub fn is_side(self) -> bool {
@@ -71,6 +134,7 @@ pub struct Settings {
     pub start_names: bool,
     pub search_files: bool,
     pub search_folders: bool,
+    pub files: Files,
 }
 
 impl Default for Settings {
@@ -85,6 +149,7 @@ impl Default for Settings {
             start_names: true,
             search_files: true,
             search_folders: true,
+            files: Files::default(),
         }
     }
 }
@@ -123,7 +188,13 @@ impl Settings {
                 "start-names" => set(&mut s.start_names, on_or_off(value)),
                 "search-files" => set(&mut s.search_files, on_or_off(value)),
                 "search-folders" => set(&mut s.search_folders, on_or_off(value)),
-                _ => {}
+                "file-view" => set(&mut s.files.view, View::from_word(value)),
+                "file-opening" => set(&mut s.files.opening, Opening::from_word(value)),
+                name => {
+                    if let Some(on) = on_or_off(value) {
+                        s.files.set(name, on);
+                    }
+                }
             }
         }
         s
@@ -141,8 +212,16 @@ impl Settings {
             ("start-names", switch(self.start_names)),
             ("search-files", switch(self.search_files)),
             ("search-folders", switch(self.search_folders)),
+            ("file-view", self.files.view.word()),
+            ("file-opening", self.files.opening.word()),
         ]
-        .iter()
+        .into_iter()
+        .chain(
+            self.files
+                .switches()
+                .into_iter()
+                .map(|(n, on)| (n, switch(on))),
+        )
         .map(|(name, value)| format!("{name}={value}"))
         .collect()
     }
@@ -167,6 +246,14 @@ mod tests {
                         start_names: false,
                         search_files: false,
                         search_folders: false,
+                        files: Files {
+                            view: View::Tiles,
+                            opening: Opening::LastTabs,
+                            extensions: false,
+                            hidden: true,
+                            compact: true,
+                            ..Files::default()
+                        },
                     };
                     assert_eq!(Settings::from_lines(&s.to_lines()), s);
                 }

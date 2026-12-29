@@ -94,6 +94,12 @@ $icons = [ordered]@{
             $g.FillEllipse($white, ($x - 21), ($y - 21), 42, 42)
         }
     } }
+    # A folder.
+    files    = @{ Tile = "#fbbf24", "#d97706"; Draw = {
+        param($g)
+        Add-Box $g $white 48 62 82 60 14
+        Add-Box $g $white 48 84 160 112 16
+    } }
     # An arrow into a tray.
     setup    = @{ Tile = "#f97316", "#c2410c"; Draw = {
         param($g)

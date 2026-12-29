@@ -177,7 +177,7 @@ impl IDropTarget_Impl for Target_Impl {
     }
 }
 
-fn read_files(data: &IDataObject) -> Vec<String> {
+pub(crate) fn read_files(data: &IDataObject) -> Vec<String> {
     let format = FORMATETC {
         cfFormat: CF_HDROP.0,
         dwAspect: DVASPECT_CONTENT.0,

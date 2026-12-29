@@ -15,6 +15,10 @@ pub struct Theme {
     pub background: Colour,
     /// Flyouts and menus, one step away from the background.
     pub panel: Colour,
+    /// Menus, which lie on top of everything else.
+    pub menu: Colour,
+    /// Things that cannot be undone.
+    pub danger: Colour,
     /// Text fields and slider tracks.
     pub field: Colour,
     pub text: Colour,
@@ -60,6 +64,8 @@ impl Theme {
                 dark,
                 background: Colour(0x1A1614, 1.0),
                 panel: Colour(0x241F1C, 1.0),
+                menu: Colour(0x2C2623, 1.0),
+                danger: Colour(0xF87171, 1.0),
                 field: Colour(0xFFFFFF, 0.10),
                 text: Colour(0xF5F0EB, 1.0),
                 muted: Colour(0xB5ABA3, 1.0),
@@ -73,6 +79,8 @@ impl Theme {
                 dark,
                 background: Colour(0xF4F1EE, 1.0),
                 panel: Colour(0xFBF9F7, 1.0),
+                menu: Colour(0xFFFFFF, 1.0),
+                danger: Colour(0xB91C1C, 1.0),
                 field: Colour(0x000000, 0.08),
                 text: Colour(0x1C1917, 1.0),
                 muted: Colour(0x57534E, 1.0),

@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate_common::layout::{scale, Rect};
 use crate_common::log::Log;
-use crate_common::names::{SETTINGS_CLASS, SETTINGS_MESSAGE, SETTINGS_SINGLETON};
+use crate_common::names::{SETTINGS_CLASS, SETTINGS_MESSAGE, SETTINGS_PAGE, SETTINGS_SINGLETON};
 use crate_common::settings::Settings;
 use crate_ui::Element;
 use crate_win::com::Com;
@@ -13,7 +13,7 @@ use crate_win::draw::{Factory, Painter};
 use crate_win::sync::Singleton;
 use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Key, Kind, Message, Window};
-use crate_win::{monitor, session, shell, Result};
+use crate_win::{explorer, monitor, session, shell, Result};
 
 use crate::pages::{build, Action, Page, HEIGHT, WIDTH};
 
@@ -41,13 +41,15 @@ pub fn main() {
 }
 
 fn run(log: Log) -> Result<()> {
+    let word = std::env::args().nth(1).unwrap_or_default();
     let Some(_only) = Singleton::acquire(SETTINGS_SINGLETON)? else {
+        window::send_to(SETTINGS_CLASS, SETTINGS_PAGE, word.as_bytes());
         window::show_existing(SETTINGS_CLASS);
         return Ok(());
     };
     monitor::enable_per_monitor_dpi();
     let _com = Com::for_windows()?;
-    let page = std::env::args().nth(1).and_then(|a| Page::from_word(&a));
+    let page = Page::from_word(&word);
     let settings = session::settings();
     let factory = Factory::new()?;
     let composited = factory.composited();
@@ -115,7 +117,10 @@ impl Panel {
                 self.update(window);
             }
             Action::Use(settings) => {
-                self.settings.set(settings);
+                let before = self.settings.replace(settings);
+                if before.files.take_folders != settings.files.take_folders {
+                    self.report(explorer::use_folders(settings.files.take_folders));
+                }
                 if let Err(e) = session::save_settings(&settings) {
                     self.log.write(&format!("could not save: {e}"));
                 }
@@ -128,6 +133,12 @@ impl Panel {
                     }
                 });
             }
+        }
+    }
+
+    fn report(&self, result: Result<()>) {
+        if let Err(e) = result {
+            self.log.write(&format!("could not change that: {e}"));
         }
     }
 
@@ -220,6 +231,14 @@ impl Handler for Panel {
             Message::Other { id, .. } if id == self.settings_message => {
                 self.settings.set(session::settings());
                 self.reload_theme(window);
+            }
+            Message::CopyData { kind, bytes } if kind == SETTINGS_PAGE => {
+                let page = std::str::from_utf8(bytes).ok().and_then(Page::from_word);
+                if let Some(page) = page {
+                    self.focus.set(None);
+                    self.act(window, Action::Go(page));
+                }
+                return Some(1);
             }
             Message::Close => window::quit(),
             _ => return None,

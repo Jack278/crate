@@ -450,10 +450,35 @@ pub fn taskbar_owner() -> Option<u32> {
 /// Open a file, folder, shortcut or URI the way a double click would.
 /// This can block on disk or COM, so never call it from a UI thread.
 pub fn open(target: &str) -> Result<()> {
+    if let Some(arguments) = for_file_manager(target) {
+        if crate::process::open_files(&arguments).is_ok() {
+            return Ok(());
+        }
+    }
     execute(None, target, None).or_else(|e| match without_explorer(target) {
         Some((program, arguments)) => execute(None, &program, arguments),
         None => Err(e),
     })
+}
+
+/// What to ask of Crate's file manager, if `target` is something it shows.
+fn for_file_manager(target: &str) -> Option<Vec<&str>> {
+    let lower = target.to_ascii_lowercase();
+    if lower == "explorer.exe" || lower.ends_with(r"\microsoft.windows.explorer") {
+        return Some(Vec::new());
+    }
+    if lower == "shell:recyclebinfolder" {
+        return Some(vec!["recycle-bin"]);
+    }
+    let path = std::path::Path::new(target);
+    (path.is_absolute() && path.is_dir()).then(|| vec![target])
+}
+
+/// Open a file with its own folder as the working folder, as a double click
+/// does. Never call it from a UI thread.
+pub fn open_file(path: &str) -> Result<()> {
+    let folder = crate_common::files::place::parent(path);
+    execute_in(None, path, None, folder.as_deref())
 }
 
 /// Another way to open something that Windows 11 refuses to start while
@@ -490,6 +515,16 @@ pub fn open_as_administrator(program: &str) -> Result<()> {
 }
 
 fn execute(verb: Option<&str>, target: &str, arguments: Option<&str>) -> Result<()> {
+    execute_in(verb, target, arguments, None)
+}
+
+fn execute_in(
+    verb: Option<&str>,
+    target: &str,
+    arguments: Option<&str>,
+    folder: Option<&str>,
+) -> Result<()> {
+    let folder = folder.map(Wide::new);
     let verb = verb.map(Wide::new);
     let arguments = arguments.map(Wide::new);
     let target = Wide::new(target);
@@ -500,7 +535,7 @@ fn execute(verb: Option<&str>, target: &str, arguments: Option<&str>) -> Result<
             verb.as_ref().map_or(PCWSTR::null(), Wide::ptr),
             target.ptr(),
             arguments.as_ref().map_or(PCWSTR::null(), Wide::ptr),
-            PCWSTR::null(),
+            folder.as_ref().map_or(PCWSTR::null(), Wide::ptr),
             SW_SHOWNORMAL,
         )
     };

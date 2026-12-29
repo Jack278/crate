@@ -7,20 +7,23 @@ use std::rc::Rc;
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use crate_common::edit::{Move, TextField};
+use crate_common::files::entry;
 use crate_common::grid::{from_line, to_line, Cell as Slot, Grid};
 use crate_common::layout::{scale, Rect};
 use crate_common::log::Log;
 use crate_common::names::SETTINGS_MESSAGE;
 use crate_common::store::Store;
+use crate_ui::menu::{self, At, Entry, Item};
+use crate_ui::shell_rows;
 use crate_win::com::Com;
 use crate_win::dragdrop::{self, DropTarget, Effect};
 use crate_win::draw::{glyph, Align, Canvas, Colour, Factory, Font, Image, Painter};
-use crate_win::files::{self, Entry, MenuChoice, Operation};
+use crate_win::files::{self, Entry as File, Operation};
 use crate_win::mailbox::{mailbox, Mail};
 use crate_win::monitor::{self, Monitor};
 use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Key, Kind, Message, OwnedWindow, Window};
-use crate_win::{icons, session, shell, Result};
+use crate_win::{clipboard, icons, process, session, shell, Result};
 
 use crate::wallpaper::{place, Wallpaper};
 
@@ -43,7 +46,7 @@ enum Job {
 }
 
 enum Update {
-    Files(Vec<Entry>),
+    Files(Vec<File>),
     Icon(String, Option<Image>),
     Wallpaper(Option<Image>),
 }
@@ -66,8 +69,8 @@ fn worker(mail: Mail<Update>, icon_size: i32) -> Sender<Job> {
     send
 }
 
-fn list() -> Vec<Entry> {
-    let mut entries = vec![Entry {
+fn list() -> Vec<File> {
+    let mut entries = vec![File {
         name: "Recycle Bin".into(),
         path: RECYCLE_BIN.into(),
         directory: false,
@@ -78,13 +81,13 @@ fn list() -> Vec<Entry> {
     entries
 }
 
-struct Item {
-    entry: Entry,
+struct Icon {
+    entry: File,
     /// The name without the parts that only programs care about.
     label: String,
 }
 
-fn label(entry: &Entry) -> String {
+fn label(entry: &File) -> String {
     let name = &entry.name;
     [".lnk", ".url"]
         .iter()
@@ -123,7 +126,7 @@ struct Desktop {
     theme: Cell<Theme>,
     wallpaper: RefCell<Wallpaper>,
     picture: RefCell<Option<Image>>,
-    items: RefCell<Vec<Item>>,
+    items: RefCell<Vec<Icon>>,
     slots: RefCell<Vec<Slot>>,
     saved: RefCell<HashMap<String, Slot>>,
     selected: RefCell<BTreeSet<usize>>,
@@ -386,9 +389,9 @@ impl Desktop {
                 Update::Files(entries) => {
                     // Selection follows the files, not their positions.
                     let chosen = self.selected_paths();
-                    let items: Vec<Item> = entries
+                    let items: Vec<Icon> = entries
                         .into_iter()
-                        .map(|entry| Item {
+                        .map(|entry| Icon {
                             label: label(&entry),
                             entry,
                         })
@@ -482,8 +485,7 @@ impl Desktop {
             return;
         };
         let typed = field.text().trim().to_string();
-        let bad = typed.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']);
-        if typed.is_empty() || bad || typed == item.label {
+        if typed == item.label || entry::name_problem(&typed).is_some() {
             return;
         }
         // Put back the ending that the label leaves out.
@@ -500,36 +502,231 @@ impl Desktop {
     }
 
     fn item_menu(&self, window: &Window) {
-        match files::context_menu(window, &self.selected_paths()) {
-            Ok(MenuChoice::Rename) => self.start_renaming(),
-            Ok(MenuChoice::Handled) => {}
-            Err(e) => self.log.write(&format!("no menu: {e}")),
+        #[derive(Clone)]
+        enum Choice {
+            Open,
+            With(usize),
+            ChooseProgram,
+            Location,
+            Cut,
+            Copy,
+            CopyPath,
+            Rename,
+            Delete,
+            EmptyBin,
+            Properties,
+            Shell(u32),
+        }
+        let paths = self.selected_paths();
+        let Some(first) = paths.first().cloned() else {
+            return;
+        };
+        let bin = first == RECYCLE_BIN;
+        let single = paths.len() == 1;
+        // Other programs can take seconds to load, so only ask them once
+        // somebody wants to see what they offer.
+        let shell_menu: Rc<OnceCell<Option<Rc<files::ShellMenu>>>> = Rc::default();
+        let more = {
+            let (made, window, paths) = (shell_menu.clone(), *window, paths.clone());
+            Item::sub("More options", move || {
+                let menu =
+                    made.get_or_init(|| files::ShellMenu::new(&window, &paths).ok().map(Rc::new));
+                match menu {
+                    Some(menu) => shell_rows::shell(menu, None, Choice::Shell),
+                    None => Vec::new(),
+                }
+            })
+            .glyph(glyph::MORE)
+        };
+        let openers = Rc::new(OnceCell::new());
+        let rows = if bin {
+            vec![
+                Item::new("Open", Choice::Open).glyph(glyph::FOLDER).into(),
+                Item::new("Empty Recycle Bin", Choice::EmptyBin)
+                    .glyph(glyph::DELETE)
+                    .danger()
+                    .into(),
+                Entry::Line,
+                more.into(),
+            ]
+        } else {
+            let folder = {
+                let items = self.items.borrow();
+                let item = items.iter().find(|i| i.entry.path == first);
+                item.is_some_and(|i| i.entry.directory)
+            };
+            let extension = entry::extension(&first).to_lowercase();
+            let (found, size) = (openers.clone(), scale(16, window.dpi()));
+            let with = Item::sub("Open with", move || {
+                let list = found.get_or_init(|| files::openers(&extension));
+                let mut rows = shell_rows::openers(list, size, Choice::With);
+                rows.push(Entry::Line);
+                rows.push(Item::new("Choose another app", Choice::ChooseProgram).into());
+                rows
+            });
+            let mut rows = vec![
+                Entry::Strip(vec![
+                    Item::new("Cut", Choice::Cut).glyph(glyph::CUT),
+                    Item::new("Copy", Choice::Copy).glyph(glyph::COPY),
+                    Item::new("Rename", Choice::Rename)
+                        .glyph(glyph::RENAME)
+                        .enabled(single),
+                    Item::new("Delete", Choice::Delete)
+                        .glyph(glyph::DELETE)
+                        .danger(),
+                ]),
+                Entry::Line,
+                Item::new("Open", Choice::Open)
+                    .glyph(if folder { glyph::FOLDER } else { glyph::FILE })
+                    .keys("Enter")
+                    .into(),
+            ];
+            if single && !folder {
+                rows.push(with.glyph(glyph::OPEN_WITH).into());
+            }
+            rows.push(
+                Item::new("Open file location", Choice::Location)
+                    .glyph(glyph::NEW_WINDOW)
+                    .into(),
+            );
+            rows.push(
+                Item::new("Copy path", Choice::CopyPath)
+                    .glyph(glyph::LINK)
+                    .into(),
+            );
+            rows.push(Entry::Line);
+            rows.push(
+                Item::new("Properties", Choice::Properties)
+                    .glyph(glyph::INFO)
+                    .into(),
+            );
+            rows.push(more.into());
+            rows
+        };
+        let theme = self.theme.get();
+        let Some(choice) = menu::show(&self.factory, theme, window, At::Mouse, rows) else {
+            return;
+        };
+        let report = |result: Result<()>| {
+            if let Err(e) = result {
+                self.log.write(&format!("menu command failed: {e}"));
+            }
+        };
+        match choice {
+            Choice::Open => self.open_selected(),
+            Choice::With(i) => {
+                if let Some(opener) = openers.get().and_then(|o| o.get(i)) {
+                    report(opener.open(&paths));
+                }
+            }
+            Choice::ChooseProgram => files::choose_program(window, &first),
+            Choice::Location => report(process::open_files(&["--select", &first])),
+            Choice::Cut | Choice::Copy => report(clipboard::write_files(&clipboard::Files {
+                cut: matches!(choice, Choice::Cut),
+                paths,
+            })),
+            Choice::CopyPath => report(clipboard::write(window, &paths.join("\r\n"))),
+            Choice::Rename => self.start_renaming(),
+            Choice::Delete => operate(Operation::Delete { files: paths }),
+            Choice::EmptyBin => report(process::open_files(&["--empty-bin"])),
+            Choice::Properties => {
+                let mut arguments = vec!["--properties"];
+                arguments.extend(paths.iter().map(String::as_str));
+                report(process::open_files(&arguments));
+            }
+            Choice::Shell(id) => {
+                if let Some(menu) = shell_menu.get().cloned().flatten() {
+                    report(menu.run(id));
+                }
+            }
         }
     }
 
+    fn paste(&self) {
+        let (Some(files), Some(folder)) = (
+            clipboard::read_files(),
+            files::desktop_folders().into_iter().next(),
+        ) else {
+            return;
+        };
+        let to = folder.to_string_lossy().into_owned();
+        let files_to_go = files.paths;
+        operate(if files.cut {
+            Operation::Move {
+                files: files_to_go,
+                to,
+            }
+        } else {
+            Operation::Copy {
+                files: files_to_go,
+                to,
+            }
+        });
+    }
+
     fn background_menu(&self, window: &Window) {
-        let items = [
-            Some("New folder"),
-            Some("Refresh"),
-            None,
-            Some("Open Terminal"),
-            Some("Display settings"),
-            Some("Personalise"),
+        enum Choice {
+            NewFolder,
+            NewText,
+            Refresh,
+            Paste,
+            Open(&'static str),
+            Settings,
+        }
+        let row = |text: &str, glyph, choice| -> Entry<Choice> {
+            Item::new(text, choice).glyph(glyph).into()
+        };
+        let rows = vec![
+            row("New folder", glyph::NEW_FOLDER, Choice::NewFolder),
+            row("New text file", glyph::FILE, Choice::NewText),
+            Item::new("Paste", Choice::Paste)
+                .glyph(glyph::PASTE)
+                .keys("Ctrl+V")
+                .enabled(clipboard::has_files())
+                .into(),
+            Entry::Line,
+            Item::new("Refresh", Choice::Refresh)
+                .glyph(glyph::REFRESH)
+                .keys("F5")
+                .into(),
+            row("Open Terminal", glyph::TERMINAL, Choice::Open("wt.exe")),
+            Entry::Line,
+            row(
+                "Display settings",
+                glyph::SCREEN,
+                Choice::Open("ms-settings:display"),
+            ),
+            row(
+                "Personalise",
+                glyph::COLOUR,
+                Choice::Open("ms-settings:personalization"),
+            ),
+            row("Crate settings", glyph::SETTINGS, Choice::Settings),
         ];
-        match window.popup_menu(&items) {
-            Some(0) => {
-                if let Some(folder) = files::desktop_folders().first() {
-                    operate(Operation::NewFolder {
-                        inside: folder.to_string_lossy().into_owned(),
-                        name: "New folder".into(),
-                    });
+        let theme = self.theme.get();
+        let make = |folder: bool, name: &str| {
+            if let Some(desktop) = files::desktop_folders().first() {
+                let inside = desktop.to_string_lossy().into_owned();
+                let name = entry::free_name(name, folder, |n| desktop.join(n).exists());
+                operate(if folder {
+                    Operation::NewFolder { inside, name }
+                } else {
+                    Operation::NewFile { inside, name }
+                });
+            }
+        };
+        match menu::show(&self.factory, theme, window, At::Mouse, rows) {
+            Some(Choice::NewFolder) => make(true, "New folder"),
+            Some(Choice::NewText) => make(false, "New text file.txt"),
+            Some(Choice::Refresh) => self.reload(),
+            Some(Choice::Paste) => self.paste(),
+            Some(Choice::Open(target)) => open(target.into()),
+            Some(Choice::Settings) => {
+                if let Err(e) = process::open_settings("appearance") {
+                    self.log.write(&format!("no settings: {e}"));
                 }
             }
-            Some(1) => self.reload(),
-            Some(3) => open("wt.exe".into()),
-            Some(4) => open("ms-settings:display".into()),
-            Some(5) => open("ms-settings:personalization".into()),
-            _ => {}
+            None => {}
         }
     }
 
@@ -667,6 +864,14 @@ impl Desktop {
             Key::Escape => {
                 self.selected.take();
             }
+            Key::Letter(c @ ('C' | 'X')) if ctrl => {
+                let paths = self.selected_files();
+                if !paths.is_empty() {
+                    let cut = c == 'X';
+                    let _ = clipboard::write_files(&clipboard::Files { paths, cut });
+                }
+            }
+            Key::Letter('V') if ctrl => self.paste(),
             Key::Letter('A') if ctrl => {
                 let all = (0..self.items.borrow().len()).collect();
                 self.selected.replace(all);
@@ -1022,7 +1227,7 @@ impl DesktopDrop {
     }
 
     /// The icon that would take the files, if they were dropped here.
-    fn receiver(&self, x: i32, y: i32, files: &[String]) -> Option<(usize, Entry)> {
+    fn receiver(&self, x: i32, y: i32, files: &[String]) -> Option<(usize, File)> {
         let i = self.desktop.item_at(&self.monitor, x, y)?;
         let entry = self.desktop.items.borrow().get(i)?.entry.clone();
         let program = entry.name.to_ascii_lowercase().ends_with(".exe");

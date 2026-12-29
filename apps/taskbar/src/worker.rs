@@ -1,13 +1,16 @@
 //! Slow questions about apps and windows, answered on one background thread.
 
 use std::sync::mpsc::{channel, Sender};
+use std::time::Duration;
 
 use crate_win::apps::{self, App};
 use crate_win::audio;
 use crate_win::com::Com;
 use crate_win::draw::Image;
+use crate_win::explorer::{self, FolderWindow};
 use crate_win::icons;
 use crate_win::mailbox::Mail;
+use crate_win::process;
 use crate_win::shell::AppWindow;
 use crate_win::toasts::Toast;
 use crate_win::wlan;
@@ -61,6 +64,39 @@ pub fn start(mail: Mail<Update>, icon_size: i32) -> Sender<Job> {
         }
     });
     send
+}
+
+/// Another program opened a folder in File Explorer. Show it in Crate instead.
+/// Places that are no real folder, such as Control Panel, stay as they are.
+pub fn take_folder(window: AppWindow) -> crate_win::Result<()> {
+    let find = || -> crate_win::Result<Option<FolderWindow>> {
+        let all = explorer::folder_windows()?;
+        Ok(all.into_iter().find(|w| w.window == window.key()))
+    };
+    let wait = || std::thread::sleep(Duration::from_millis(50));
+    // Explorer fills in its new window bit by bit, and the selection last.
+    let mut found = None;
+    for _ in 0..60 {
+        found = find()?;
+        if found.is_some() || !window.exists() {
+            break;
+        }
+        wait();
+    }
+    for _ in 0..6 {
+        match &found {
+            Some(f) if f.selected.is_none() => wait(),
+            _ => break,
+        }
+        found = find()?;
+    }
+    let Some(found) = found else { return Ok(()) };
+    match &found.selected {
+        Some(file) => process::open_files(&["--select", file])?,
+        None => process::open_files(&[&found.folder])?,
+    }
+    window.close();
+    Ok(())
 }
 
 /// Run something that may block or show its own windows.
