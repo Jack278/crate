@@ -67,10 +67,10 @@ If Crate keeps crashing, it hands your session back to Explorer by itself.
 > [!WARNING]
 > Crate changes which shell your user signs in to. Read [Recovery](#recovery) first, and try it in a virtual machine if you can.
 
-1. Install [Rust](https://rustup.rs/) and a linker. Skip the linker if you have the Visual Studio C++ build tools.
+1. Install [Rust](https://rustup.rs/) and Microsoft's C++ build tools, which Rust needs on Windows. Skip the tools if you have Visual Studio with C++. They take several gigabytes.
 
    ```powershell
-   winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
+   winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
    ```
 
 2. Get the code and install it from a normal prompt, not as administrator. Leave out `-AllowPhysical` in a virtual machine.
@@ -97,12 +97,9 @@ The first install copies your taskbar and Start pins, your shown and hidden tray
 To try Crate next to Explorer without changing anything:
 
 ```powershell
-rustup toolchain install stable-x86_64-pc-windows-gnu
-cargo +stable-x86_64-pc-windows-gnu build --release
+cargo build --release
 .\target\release\crate-shell-core.exe --alongside
 ```
-
-With the Visual Studio tools, use plain `cargo build --release` instead of the first two lines.
 
 ## Recovery
 

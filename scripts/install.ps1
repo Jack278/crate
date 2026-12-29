@@ -57,9 +57,10 @@ function Build-Crate {
         $mingw = Find-MinGW
         if (-not $mingw) {
             Stop-Script @"
-Rust needs a linker to build Crate, and none was found. Install the small one:
+Rust needs a linker to build Crate, and none was found. Install
+Microsoft's C++ build tools:
 
-  winget install --id BrechtSanders.WinLibs.POSIX.UCRT -e
+  winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
 
 Then run this script again.
 "@
