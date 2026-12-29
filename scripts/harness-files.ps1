@@ -84,14 +84,22 @@ End-Apps
 New-SmbShare -Name CrateShare -Path "$test\Inner" -FullAccess Everyone -ErrorAction SilentlyContinue | Out-Null
 Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
 Set-NetFirewallRule -Group "@FirewallAPI.dll,-32752" -Enabled True -Profile Any -ErrorAction SilentlyContinue
-"fdPHost", "FDResPub" | ForEach-Object { Start-Service $_ -ErrorAction SilentlyContinue }
+"fdPHost", "FDResPub", "SSDPSRV", "upnphost" | ForEach-Object { Start-Service $_ -ErrorAction SilentlyContinue }
 function Last-Items { [int] ([regex]::Matches((Get-Content "$logs\files.log" -Raw), "trace folder items=(\d+)") | Select-Object -Last 1).Groups[1].Value }
 Open-Files "\\localhost"; Start-Sleep 3; Shot "125-shares"
 Check "the shares of a computer are listed" ("$(Files-Titles)" -match "localhost" -and (Last-Items) -ge 1)
 Click ($f[0] + 330) ($f[1] + 176); Keys 0x0D; Start-Sleep 3; Shot "126-share"
 Check "a share opens" ("$(Files-Titles)" -match "CrateShare")
+$before = @(Select-String "trace folder" "$logs\files.log").Count
 Open-Files "network"; Start-Sleep 25; Shot "127-network"
-"computers found: $(Last-Items)" | Record
+# An empty page writes no line of its own.
+$found = if (@(Select-String "trace folder" "$logs\files.log").Count -gt $before) { Last-Items } else { 0 }
+$known = @((New-Object -ComObject Shell.Application).Namespace(18).Items() | ForEach-Object { $_.Path })
+"in Windows' own list: $($known -join ', ')" | Record
+Get-Service fdPHost, FDResPub, SSDPSRV, upnphost | ForEach-Object { "$($_.Name) $($_.Status)" } | Record
+"network is $((Get-NetConnectionProfile).NetworkCategory)" | Record
+$computers = @($known | Where-Object { $_ -match "^\\\\[^\\]+$" }).Count
+Check "Crate lists the computers that Windows lists: $found of $computers" ($found -ge $computers)
 Remove-SmbShare -Name CrateShare -Force -ErrorAction SilentlyContinue
 
 Section "file manager: sound"
@@ -102,7 +110,7 @@ function In-Use { try { [IO.File]::Open($sound, "Open", "ReadWrite", "None").Clo
 Open-Files "--select", "`"$sound`""
 $before = In-Use
 Keys 0x20; Start-Sleep 1; Keys 0x0D; Start-Sleep 2; Shot "128-sound"
-Check "Space and Enter play a sound" (-not $before -and (In-Use))
+Check "Space and Enter open a sound" (-not $before -and (In-Use))
 Keys 0x20; Start-Sleep 1
 Check "closing the preview lets go of the file" (-not (In-Use))
 

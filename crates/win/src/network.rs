@@ -3,6 +3,7 @@
 
 use std::io;
 use std::mem::size_of;
+use std::time::Duration;
 
 use crate_common::files::entry::{Entry, Extra, DIRECTORY};
 use crate_common::files::place::{is_server, leaf, server_of};
@@ -122,10 +123,13 @@ pub fn shares(server: &str) -> io::Result<Vec<Entry>> {
         .collect())
 }
 
-/// Every computer Windows knows of. Finding them can take a while, so
-/// `partly` gets those that this computer has used before. Needs
-/// `Com::for_shell`.
-pub fn computers(partly: impl FnOnce(&[Entry])) -> Vec<Entry> {
+/// How often to ask again, and for how long: computers answer one by one.
+const ASK_EVERY: Duration = Duration::from_millis(1500);
+const ASK_TIMES: u32 = 6;
+
+/// Every computer Windows knows of. `partly` gets what is known so far each
+/// time there is more, and returns false to stop. Needs `Com::for_shell`.
+pub fn computers(mut partly: impl FnMut(&[Entry]) -> bool) -> Vec<Entry> {
     let mut all: Vec<Entry> = Vec::new();
     let add = |all: &mut Vec<Entry>, path: &str| {
         let known = |e: &Entry| {
@@ -144,13 +148,19 @@ pub fn computers(partly: impl FnOnce(&[Entry])) -> Vec<Entry> {
             }
         }
     }
-    if !all.is_empty() {
-        partly(&all);
-    }
-    for path in discovered().unwrap_or_default() {
-        // Media players and printers are in the same list.
-        if is_server(&path) {
-            add(&mut all, &path);
+    for round in 0..ASK_TIMES {
+        if round > 0 {
+            std::thread::sleep(ASK_EVERY);
+        }
+        // Also tells whether anybody still waits for this.
+        if !partly(&all) {
+            break;
+        }
+        for path in discovered().unwrap_or_default() {
+            // Media players and printers are in the same list.
+            if is_server(&path) {
+                add(&mut all, &path);
+            }
         }
     }
     all

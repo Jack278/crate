@@ -140,10 +140,15 @@ pub fn list(post: &Post, wish: Wish) {
             Place::Home => home(&wish, send),
             Place::Network => {
                 let _com = Com::for_shell();
-                send(
-                    network::computers(|known| send(known.to_vec(), false)),
-                    true,
-                );
+                let mut told = 0;
+                let all = network::computers(|known| {
+                    if known.len() > told {
+                        told = known.len();
+                        send(known.to_vec(), false);
+                    }
+                    !wish.stop.load(Ordering::Relaxed)
+                });
+                send(all, true);
             }
             Place::Folder(path) => {
                 let partly = |entries: &[Entry]| {
