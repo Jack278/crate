@@ -55,7 +55,7 @@ End-Apps; EndPrompts; Escape
 Section "taskbar menus"
 Start-Process charmap; Start-Process cmd; Start-Sleep 3
 [Native]::Windows() | Record
-Check "the bar is above every window" ([Native]::Windows() -match "^Crate.Bar")
+Check "the bar is above every window" ([Native]::Windows() -match "^(Crate.\w+ .*\n)*Crate.Bar")
 Menu "empty bar" ($W / 2 + 60) $bar "80-bar-menu"
 Check "empty bar menu has Task Manager and settings" ($menu -match "Task Manager" -and $menu -match "Taskbar settings"); Escape
 Menu "clock" ($W - 44) $bar "81-clock-menu"

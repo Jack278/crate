@@ -26,17 +26,24 @@ cargo build --release
 
 The "Windows 11" workflow does this for every pull request and replaces the `harness-results` branch with the latest report. A run takes about 10 minutes of GitHub Actions time.
 
-## Results, 28 December 2026
+## Results, 29 December 2026
 
 Windows 11 Enterprise 10.0.26200 on a GitHub-hosted ARM virtual machine, 1024 x 768, one monitor.
 
 | Check | Result |
 | --- | --- |
 | Taskbar follows windows opening, closing and changing | Works |
-| Grouping, live previews, right-click menu | Works |
-| Real tray icons, clicking them, balloons | Works |
+| Grouping, live previews | Works |
+| Menus for an app, the empty bar, the clock and the Start button | Work. End task ended a program |
+| Taskbar on each side of the screen, at each icon position | Drawn correctly, and the clock menu opens |
+| Real tray icons, tips, balloons | Works |
+| A tray program's own right-click menu, and a window it opens on a click | Works, using a small test program |
 | Notification from another app appears and is kept in the list | Works |
 | Start, app search, file search, settings search, sums | Works |
+| Making and naming a folder in Start | Works |
+| Power and account menus | Open with the right entries. None were chosen |
+| Settings window | Opens from the clock. Changes apply to running parts at once |
+| Marks for where a dragged item lands | Shown on the taskbar, tray, Start and desktop |
 | Starting Terminal from search | Works |
 | Sound settings | Opens the old Sound window, because Settings cannot start |
 | Minimised windows disappear | Works. One dialog that was minimised differently stayed |
@@ -55,6 +62,9 @@ The recovery hotkey, one crash and restart, and recovery after two failed starts
 - More than one monitor, mixed scaling, hot plug and docking.
 - Changing volume, muting, choosing an output and volume keys. The machine has no sound device.
 - Listing, joining and leaving Wi-Fi networks. The machine has no adapter.
-- Dragging pins, tray icons and Start tiles, and dropping files on apps.
+- Dropping files on apps, and whether dragged pins and tray icons keep their new place after a restart.
+- **Update and shut down** and **Update and restart**. The menu shows them only when Windows has an update waiting for a restart, and the machine had none.
+- End task on a program that runs as administrator when Crate does not.
+- MSI Afterburner, Logitech and other real tray programs.
 - Notification access for a standard user, who may need to give consent.
 - Running for more than a few minutes.

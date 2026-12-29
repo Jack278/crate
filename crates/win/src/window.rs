@@ -604,12 +604,22 @@ impl Window {
         let _ = unsafe { SetWindowPos(self.0, Some(after), 0, 0, 0, 0, flags) };
     }
 
-    /// Whether the window really is above the others. Other programs can
-    /// change that.
+    /// Whether the window really is above all ordinary ones. On Windows 11 it
+    /// can end up below some of them and still be marked as topmost, so this
+    /// looks at the order itself.
     pub fn is_topmost(&self) -> bool {
-        // SAFETY: takes plain values.
-        let style = unsafe { GetWindowLongPtrW(self.0, GWL_EXSTYLE) } as u32;
-        WINDOW_EX_STYLE(style).contains(WS_EX_TOPMOST)
+        // SAFETY: takes plain values. Stale handles give zero or an error.
+        let marked = |hwnd| unsafe {
+            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            WINDOW_EX_STYLE(style).contains(WS_EX_TOPMOST)
+        };
+        // SAFETY: as above.
+        let above = |hwnd: &HWND| unsafe { GetWindow(*hwnd, GW_HWNDPREV) }.ok();
+        // SAFETY: as above.
+        let visible = |hwnd| unsafe { IsWindowVisible(hwnd) }.as_bool();
+        // The limit is for the rare case that the order changes meanwhile.
+        let mut higher = std::iter::successors(above(&self.0), above).take(2000);
+        marked(self.0) && !higher.any(|hwnd| visible(hwnd) && !marked(hwnd))
     }
 
     /// Keep receiving mouse messages while a button is held, wherever it goes.

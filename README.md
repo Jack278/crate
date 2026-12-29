@@ -63,7 +63,7 @@ Crate replaces the Windows 11 Explorer shell: the taskbar, tray, Start and searc
 | Settings app, Calculator and other Store-only apps | ❌ Windows refuses to start them without Explorer |
 | File manager | ➖ Not started. File Explorer windows still open |
 
-✅ means it was used by a script on real Windows 11. Dragging pins, tray icons and files between apps has only been tried by hand under [Wine](https://www.winehq.org/), or not at all. The [test notes](docs/TESTING.md) list every gap.
+✅ means it was used by a script on real Windows 11. The [test notes](docs/TESTING.md) list every gap.
 
 ## Setup
 
