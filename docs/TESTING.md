@@ -54,7 +54,19 @@ Windows 11 Home 10.0.26300, an RTX 3090 and two 2560 x 1440 monitors at the same
 
 ## On a disposable machine, 29 December 2026
 
-These results are from before the file manager was added. The pull request's report has the latest ones.
+The file manager was tested here with a real mouse and keyboard, with Explorer ended:
+
+| Check | Result |
+| --- | --- |
+| Win+E, and a folder as a tab of the open window | Works |
+| Rename, copy, paste and delete with keys, and undo for rename and delete | Works |
+| Dragging a file onto a folder | Works |
+| Dragging a tab out, and back into the other window | Works |
+| `explorer.exe FOLDER` and `explorer.exe /select,FILE` open in Crate | Works |
+| Pasting a file onto the desktop | Works |
+| 10,000 files, from request to screen in a new process | 46 to 62 ms |
+
+The results below are from before the file manager was added.
 
 Windows 11 Enterprise 10.0.26200 on a GitHub-hosted ARM virtual machine, 1024 x 768, one monitor.
 

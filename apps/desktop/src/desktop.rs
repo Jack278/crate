@@ -523,12 +523,18 @@ impl Desktop {
         };
         let bin = first == RECYCLE_BIN;
         let single = paths.len() == 1;
-        let shell_menu = files::ShellMenu::new(window, &paths).ok().map(Rc::new);
+        // Other programs can take seconds to load, so only ask them once
+        // somebody wants to see what they offer.
+        let shell_menu: Rc<OnceCell<Option<Rc<files::ShellMenu>>>> = Rc::default();
         let more = {
-            let menu = shell_menu.clone();
-            Item::sub("More options", move || match &menu {
-                Some(menu) => shell_rows::shell(menu, None, Choice::Shell),
-                None => Vec::new(),
+            let (made, window, paths) = (shell_menu.clone(), *window, paths.clone());
+            Item::sub("More options", move || {
+                let menu =
+                    made.get_or_init(|| files::ShellMenu::new(&window, &paths).ok().map(Rc::new));
+                match menu {
+                    Some(menu) => shell_rows::shell(menu, None, Choice::Shell),
+                    None => Vec::new(),
+                }
             })
             .glyph(glyph::MORE)
         };
@@ -629,7 +635,7 @@ impl Desktop {
                 report(process::open_files(&arguments));
             }
             Choice::Shell(id) => {
-                if let Some(menu) = shell_menu {
+                if let Some(menu) = shell_menu.get().cloned().flatten() {
                     report(menu.run(id));
                 }
             }
