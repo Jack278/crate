@@ -123,6 +123,16 @@ Windows does not say when a program shows a menu. `shell::tray_menu_is_open` ask
 
 `win::bluetooth` has a thread that reads the radio and the paired devices through WinRT and sleeps until Windows reports a change. Devices with both kinds of Bluetooth are listed once. The button is only on the taskbar if the computer has Bluetooth. Windows has no documented way to connect every kind of device, so the panel opens its settings for that.
 
+## Calendar
+
+Clicking the clock opens the notifications with a clock and a month below them. `common::ical` reads the iCalendar format, `common::calendar` does the months, `win::http` downloads and `taskbar::calendars` is the thread that ties them together.
+
+- Calendars are linked by their private iCal address, which Google and Outlook both offer. Signing in to them instead would need Crate to be registered with Google and Microsoft. The address only allows reading.
+- Whoever has the address can read the calendar. It is encrypted for the Windows user with DPAPI before it is saved in `calendars`, and is never logged. Only HTTPS is accepted.
+- Without a linked calendar, the thread sleeps and Crate does not use the network. With one, it downloads every 15 minutes, 2 minutes after a failure, and when the panel opens with events older than 5 minutes.
+- Events are kept in memory only, so they are missing until the first download after sign-in.
+- The file comes from the internet and a panic would end the taskbar, so the parser skips what it does not understand. A test feeds it damaged files.
+
 ## Search, compared with PowerToys
 
 PowerToys Run and Command Palette were compared with Crate in December 2026.
@@ -202,6 +212,9 @@ The taskbar is essential. If the launcher or desktop keeps crashing, Crate gives
 
 - Computers on a network are found through Windows' own network discovery, which many people have turned off. An address can always be typed.
 - From Start, only what `Export-StartLayout` lists is imported.
+- Google and Outlook decide how soon a change reaches the iCal address, which can take hours.
+- Work and school accounts may not offer an iCal address, if an administrator has turned it off.
+- Events cannot be added or changed from Crate, and there are no reminders.
 - Wi-Fi networks with enterprise sign-in cannot be joined from Crate.
 - Bluetooth devices are connected and added in Windows settings.
 - The index covers NTFS drives only.

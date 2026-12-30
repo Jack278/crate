@@ -1,4 +1,5 @@
-//! The panel above the bar: volume, Wi-Fi, notifications and hidden icons.
+//! The panel above the bar: volume, Wi-Fi, hidden icons, and notifications with
+//! the clock and calendar below them.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
@@ -9,23 +10,31 @@ use crate_common::layout::{popup_rect, scale, Rect};
 use crate_common::settings::Edge;
 use crate_common::tray::{Area, Click};
 use crate_common::wifi::{password_ok, Network};
+use crate_ui::typing::{self, Typed};
 use crate_ui::{self as ui, Element, Stack, Widget, PAD};
 use crate_win::audio;
 use crate_win::draw::{glyph, Font, Painter};
 use crate_win::monitor::Monitor;
+use crate_win::text::local_clock;
 use crate_win::window::{self, Handler, Key, Kind, Message, OwnedWindow, Window};
 use crate_win::{bluetooth, clipboard, shell, wlan, Result};
 
 use crate::app::App;
 use crate::bar::{DRAG_DISTANCE, TIP_MS};
+use crate::calendars;
+use crate::planner::{self, Planner, View};
 use crate::worker::detached;
 
 const TIMER_TIP: usize = 1;
 const TIMER_MENU: usize = 2;
+const TIMER_CLOCK: usize = 3;
 const MENU_LOOK_MS: u32 = 100;
 /// How long a program may take to show the menu of its icon.
 const MENU_PATIENCE: Duration = Duration::from_millis(700);
 const GAP: i32 = 8;
+/// The notifications scroll by themselves if at least this much of them fits
+/// above the calendar.
+const LIST_MIN: i32 = 140;
 const ICON_COLUMNS: usize = 5;
 const ICON_CELL: i32 = 40;
 
@@ -54,6 +63,7 @@ enum Action {
     Dismiss(u64),
     DismissApp(String),
     TrayIcon(usize),
+    Planner(planner::Action),
 }
 
 struct Drag {
@@ -87,6 +97,10 @@ pub struct Flyout {
     /// The owner of the hidden icon that was right-clicked, and when. The
     /// panel stays while that menu is open, although it lost the focus.
     menu_of: Cell<Option<(u32, Instant)>>,
+    planner: RefCell<Planner>,
+    /// The first element that does not scroll, and how far down it and those
+    /// after it begin.
+    pinned: Cell<Option<(usize, i32)>>,
 }
 
 impl Flyout {
@@ -108,6 +122,8 @@ impl Flyout {
             for_drag: Cell::new(false),
             closed: Cell::new(None),
             menu_of: Cell::new(None),
+            planner: RefCell::default(),
+            pinned: Cell::new(None),
         });
         let window = window::create(
             "Crate.Flyout",
@@ -155,7 +171,24 @@ impl Flyout {
         self.hover.set(None);
         self.joining.take();
         self.password.take();
+        if content == Content::Notifications {
+            if let Some(app) = self.app.upgrade() {
+                let mut planner = self.planner.borrow_mut();
+                planner.reset();
+                planner.load(&app.calendars.borrow());
+                app.calendar(calendars::Command::Opened);
+            }
+            self.tick();
+        }
         self.update();
+    }
+
+    /// Wake up when the next second starts. Only while the clock is on show.
+    fn tick(&self) {
+        if let Some(window) = self.window.get() {
+            let wait = 1_000 - u32::from(local_clock().millisecond.min(999));
+            window.start_timer(TIMER_CLOCK, wait, 0);
+        }
     }
 
     fn close(&self) {
@@ -163,12 +196,14 @@ impl Flyout {
         self.for_drag.set(false);
         self.forget_menu();
         self.stop_tip();
+        self.planner.borrow_mut().reset();
         self.joining.take();
         // Do not keep a typed password in memory longer than needed.
         self.password.take();
         self.sliding.set(None);
         self.drag.take();
         if let Some(window) = self.window.get() {
+            window.stop_timer(TIMER_CLOCK);
             window.hide();
         }
         self.painter.release();
@@ -240,6 +275,32 @@ impl Flyout {
         }
     }
 
+    /// New events, or an answer about the calendar that is being linked.
+    pub fn calendars_changed(&self, answer: Option<std::result::Result<(), &'static str>>) {
+        let Some(app) = self.app.upgrade() else {
+            return;
+        };
+        {
+            let mut planner = self.planner.borrow_mut();
+            if let Some(answer) = answer {
+                planner.answer(answer);
+            }
+            planner.load(&app.calendars.borrow());
+        }
+        self.refresh(Content::Notifications);
+    }
+
+    /// What is under the mouse. Notifications that have scrolled away behind
+    /// the calendar do not count.
+    fn hit(&self, x: i32, y: i32) -> Option<usize> {
+        let elements = self.elements.borrow();
+        match self.pinned.get() {
+            Some((first, top)) if y >= top => ui::hit(&elements[first..], x, y).map(|i| i + first),
+            Some((first, _)) => ui::hit(&elements[..first], x, y),
+            None => ui::hit(&elements, x, y),
+        }
+    }
+
     /// Work out the elements again and fit the window to them.
     fn update(&self) {
         let (Some(app), Some(window), Some(content), Some(m)) = (
@@ -263,7 +324,24 @@ impl Flyout {
             Content::Notifications => notifications(&app, m.dpi),
         };
         let px = |v| scale(v, m.dpi);
-        let (width, full) = stack.size();
+        let (width, mut full) = stack.size();
+        let list = (stack.elements.len(), full);
+        if content == Content::Notifications {
+            let planner = self.planner.borrow();
+            let below = planner.build(&app.calendars.borrow(), &app.theme.get(), m.dpi);
+            full += below.size().1;
+            stack
+                .elements
+                .extend(below.elements.into_iter().map(|e| Element {
+                    area: Rect {
+                        top: e.area.top + list.1,
+                        bottom: e.area.bottom + list.1,
+                        ..e.area
+                    },
+                    widget: e.widget,
+                    action: e.action.map(Action::Planner),
+                }));
+        }
         let anchor = self.anchor.get();
         let edge = app.settings.get().bar_edge;
         let room = match edge {
@@ -274,9 +352,17 @@ impl Flyout {
         let height = full.min(room - px(2 * GAP));
         let scroll = self.scroll.get().clamp(0, full - height);
         self.scroll.set(scroll);
-        for e in &mut stack.elements {
-            e.area.top -= scroll;
-            e.area.bottom -= scroll;
+        // How much of the notifications is in sight if the calendar stays put.
+        let seen = height - (full - list.1);
+        let pinned = content == Content::Notifications && seen >= list.1.min(px(LIST_MIN));
+        self.pinned.set(pinned.then_some((list.0, seen)));
+        for (i, e) in stack.elements.iter_mut().enumerate() {
+            let by = match pinned && i >= list.0 {
+                true => full - height,
+                false => scroll,
+            };
+            e.area.top -= by;
+            e.area.bottom -= by;
         }
         self.elements.replace(stack.elements);
 
@@ -342,11 +428,77 @@ impl Flyout {
                 app.notifications.borrow_mut().dismiss(id);
                 app.notifications_changed();
             }
+            Action::Planner(action) => self.plan(app, action),
             Action::DismissApp(name) => {
                 app.notifications.borrow_mut().dismiss_app(&name);
                 app.notifications_changed();
             }
         }
+    }
+
+    fn plan(&self, app: &App, action: planner::Action) {
+        use planner::Action as Plan;
+        if let Plan::Open(page) = action {
+            return self.open_page(page);
+        }
+        {
+            let state = app.calendars.borrow();
+            let mut planner = self.planner.borrow_mut();
+            match action {
+                Plan::Show(view) => planner.show(view),
+                Plan::Day(day) => planner.select(day, &state),
+                Plan::Step(by) => planner.step(by, &state),
+                Plan::Today => planner.today(&state),
+                Plan::AllEvents => planner.show_all(),
+                Plan::Link => {
+                    let address = planner.address.text();
+                    if !planner.busy && !address.trim().is_empty() {
+                        planner.busy = true;
+                        app.calendar(calendars::Command::Link(address));
+                    }
+                }
+                Plan::Unlink(id) => app.calendar(calendars::Command::Unlink(id)),
+                Plan::Refresh => app.calendar(calendars::Command::Refresh),
+                Plan::Open(_) => {}
+            }
+        }
+        // Something else may be under the mouse now.
+        self.hover.set(None);
+        self.update();
+    }
+
+    /// Keys for the calendar and for the address of a new one.
+    fn planner_key(&self, window: &Window, app: &App, key: Key, ctrl: bool, shift: bool) -> bool {
+        use planner::Action as Plan;
+        let (view, typing) = {
+            let planner = self.planner.borrow();
+            (planner.view, planner.typing())
+        };
+        let days = |by| {
+            let mut planner = self.planner.borrow_mut();
+            planner.move_days(by, &app.calendars.borrow());
+        };
+        match (view, key) {
+            (View::Link(_), Key::Escape) => self.plan(app, Plan::Show(View::Linked)),
+            (View::Linked, Key::Escape) => self.plan(app, Plan::Show(View::Month)),
+            (View::Link(_), Key::Enter) => self.plan(app, Plan::Link),
+            (View::Link(_), _) if typing => {
+                let mut planner = self.planner.borrow_mut();
+                if typing::key(window, &mut planner.address, key, ctrl, shift) == Typed::Nothing {
+                    return false;
+                }
+            }
+            (View::Month, Key::Left) => days(-1),
+            (View::Month, Key::Right) => days(1),
+            (View::Month, Key::Up) => days(-7),
+            (View::Month, Key::Down) => days(7),
+            (View::Month, Key::PageUp) => self.plan(app, Plan::Step(-1)),
+            (View::Month, Key::PageDown) => self.plan(app, Plan::Step(1)),
+            (View::Month, Key::Home) => self.plan(app, Plan::Today),
+            _ => return false,
+        }
+        self.update();
+        true
     }
 
     fn open_page(&self, page: &'static str) {
@@ -361,7 +513,25 @@ impl Flyout {
         let result = self
             .painter
             .paint(&app.factory, window, m.dpi, theme.panel, |c| {
-                ui::draw(c, &theme, m.dpi, &elements, self.hover.get());
+                let hover = self.hover.get();
+                match self.pinned.get() {
+                    Some((first, top)) => {
+                        let (width, height) = window.client_size();
+                        let area = |top, bottom| Rect {
+                            left: 0,
+                            right: width,
+                            top,
+                            bottom,
+                        };
+                        let (list, below) = elements.split_at(first);
+                        c.clip(area(0, top), || ui::draw(c, &theme, m.dpi, list, hover));
+                        let hover = hover.and_then(|i| i.checked_sub(first));
+                        c.clip(area(top, height), || {
+                            ui::draw(c, &theme, m.dpi, below, hover);
+                        });
+                    }
+                    None => ui::draw(c, &theme, m.dpi, &elements, hover),
+                }
                 let target = app.tray_target.borrow();
                 if let Some((Area::Overflow, before)) = &*target {
                     let mark = drop_mark(app, &elements, before.as_deref(), m.dpi);
@@ -384,7 +554,7 @@ impl Flyout {
         // Back in the panel, so whatever menu there was has closed.
         self.forget_menu();
         let elements = self.elements.borrow();
-        let Some(e) = ui::hit(&elements, x, y).map(|i| &elements[i]) else {
+        let Some(e) = self.hit(x, y).map(|i| &elements[i]) else {
             return;
         };
         match e.action {
@@ -426,14 +596,19 @@ impl Flyout {
         }
         let action = {
             let elements = self.elements.borrow();
-            ui::hit(&elements, x, y).and_then(|i| elements[i].action.clone())
+            self.hit(x, y).and_then(|i| elements[i].action.clone())
         };
         if let Some(action) = action {
             self.act(app, action);
         }
     }
 
-    fn key(&self, window: &Window, app: &App, key: Key, ctrl: bool) -> Option<isize> {
+    fn key(&self, window: &Window, app: &App, key: Key, ctrl: bool, shift: bool) -> Option<isize> {
+        if self.content.get() == Some(Content::Notifications)
+            && self.planner_key(window, app, key, ctrl, shift)
+        {
+            return Some(0);
+        }
         let typing = self.joining.borrow().is_some();
         match key {
             Key::Escape if typing => {
@@ -491,7 +666,7 @@ impl Handler for FlyoutHandler {
                     }
                     return Some(0);
                 }
-                let hit = ui::hit(&f.elements.borrow(), x, y);
+                let hit = f.hit(x, y);
                 if f.hover.replace(hit) != hit {
                     window.redraw();
                     f.stop_tip();
@@ -518,7 +693,7 @@ impl Handler for FlyoutHandler {
             Message::LeftUp { x, y } => f.mouse_up(window, &app, x, y),
             Message::RightUp { x, y } => {
                 f.stop_tip();
-                let hit = ui::hit(&f.elements.borrow(), x, y);
+                let hit = f.hit(x, y);
                 let action = hit.and_then(|i| f.elements.borrow()[i].action.clone());
                 if let Some(Action::TrayIcon(i)) = action {
                     if let Some(icon) = app.tray_icons(Area::Overflow).get(i) {
@@ -542,12 +717,26 @@ impl Handler for FlyoutHandler {
                     app.stop_tray_drag();
                 }
             }
-            Message::KeyDown { key, ctrl, .. } => return f.key(window, &app, key, ctrl),
+            Message::KeyDown { key, ctrl, shift } => {
+                return f.key(window, &app, key, ctrl, shift);
+            }
             Message::Char(c) => {
+                let typing =
+                    f.content.get() == Some(Content::Notifications) && f.planner.borrow().typing();
+                if typing {
+                    let mut buffer = [0; 4];
+                    let text = c.encode_utf8(&mut buffer);
+                    f.planner.borrow_mut().address.insert(text);
+                    f.update();
+                }
                 if f.joining.borrow().is_some() {
                     f.password.borrow_mut().insert(c.encode_utf8(&mut [0; 4]));
                     f.update();
                 }
+            }
+            Message::Timer(TIMER_CLOCK) => {
+                f.tick();
+                f.update();
             }
             Message::Timer(TIMER_MENU) => f.look_after_menu(window),
             Message::Active(false) => {
@@ -775,7 +964,7 @@ fn bluetooth(state: &bluetooth::State, dpi: u32) -> Stack<Action> {
 }
 
 fn notifications(app: &App, dpi: u32) -> Stack<Action> {
-    const WIDTH: i32 = 360;
+    const WIDTH: i32 = planner::WIDTH;
     let n = app.notifications.borrow();
     let mut s = Stack::new(dpi, WIDTH);
     let y = s.y();

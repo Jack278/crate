@@ -1,7 +1,8 @@
 //! One bar per monitor, the tray, flyouts and notifications.
 //!
 //! Everything here is driven by events. When nothing changes, the process
-//! wakes once a minute to update the clock.
+//! wakes once a minute to update the clock. Linked calendars, if there are any,
+//! are downloaded every 15 minutes.
 
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
@@ -13,7 +14,11 @@ mod bar;
 #[cfg(windows)]
 mod bubble;
 #[cfg(windows)]
+mod calendars;
+#[cfg(windows)]
 mod flyout;
+#[cfg(windows)]
+mod planner;
 #[cfg(windows)]
 mod preview;
 #[cfg(windows)]

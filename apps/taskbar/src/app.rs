@@ -31,6 +31,7 @@ use crate_win::{audio, bluetooth, dragdrop, explorer, icons, session, toasts, wl
 
 use crate::bar::{Bar, BarDrop, HOTKEY_NOTIFICATIONS};
 use crate::bubble::Bubble;
+use crate::calendars;
 use crate::flyout::{Content, Flyout};
 use crate::preview::Preview;
 use crate::toast::Toasts;
@@ -85,6 +86,7 @@ pub struct App {
     pub wifi: RefCell<wlan::State>,
     pub bluetooth: RefCell<bluetooth::State>,
     pub notifications: RefCell<Notifications>,
+    pub calendars: RefCell<calendars::State>,
     pub flyout: OnceCell<Rc<Flyout>>,
     pub preview: OnceCell<Rc<Preview>>,
     pub toasts: OnceCell<Rc<Toasts>>,
@@ -110,6 +112,7 @@ pub struct App {
     audio_commands: Sender<audio::Command>,
     wifi_commands: Sender<wlan::Command>,
     bluetooth_commands: Sender<bluetooth::Command>,
+    calendar_commands: Sender<calendars::Command>,
     updates: Receiver<Update>,
     window_event: Cell<u32>,
     pins_message: u32,
@@ -154,7 +157,7 @@ fn run(log: Log) -> Result<()> {
     let (pin_store, tray_store) = (store(TASKBAR_PINS), store(TRAY));
     let dnd_store = store("do-not-disturb");
     let (audio_mail, wifi_mail, toast_mail) = (mail.clone(), mail.clone(), mail.clone());
-    let bluetooth_mail = mail.clone();
+    let (bluetooth_mail, calendar_mail) = (mail.clone(), mail.clone());
 
     let app = Rc::new(App {
         mode,
@@ -171,6 +174,7 @@ fn run(log: Log) -> Result<()> {
         notifications: RefCell::new(Notifications::new(
             dnd_store.load().first().is_some_and(|l| l == "on"),
         )),
+        calendars: RefCell::default(),
         flyout: OnceCell::new(),
         preview: OnceCell::new(),
         toasts: OnceCell::new(),
@@ -196,6 +200,11 @@ fn run(log: Log) -> Result<()> {
         wifi_commands: wlan::start(move |s| wifi_mail.send(Update::Wifi(s))),
         bluetooth_commands: bluetooth::start(
             move |s| bluetooth_mail.send(Update::Bluetooth(s)),
+            |problem| Log::open(session::log_dir().as_deref(), "taskbar").write(problem),
+        ),
+        calendar_commands: calendars::start(
+            store(CALENDARS),
+            move |s| calendar_mail.send(Update::Calendars(s)),
             |problem| Log::open(session::log_dir().as_deref(), "taskbar").write(problem),
         ),
         updates,
@@ -788,6 +797,10 @@ impl App {
         let _ = self.bluetooth_commands.send(command);
     }
 
+    pub fn calendar(&self, command: calendars::Command) {
+        let _ = self.calendar_commands.send(command);
+    }
+
     pub fn notify(&self, app: &str, title: &str, body: &str) {
         let time = local_now().time;
         let shown = self
@@ -858,6 +871,13 @@ impl App {
                 Update::Bluetooth(state) => {
                     self.bluetooth.replace(state);
                     refresh(Content::Bluetooth);
+                }
+                Update::Calendars(mut state) => {
+                    let answer = state.answer.take();
+                    self.calendars.replace(state);
+                    if let Some(flyout) = self.flyout.get() {
+                        flyout.calendars_changed(answer);
+                    }
                 }
                 Update::Toast(t) => self.notify(&t.app, &t.title, &t.body),
             }

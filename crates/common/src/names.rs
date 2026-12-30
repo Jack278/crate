@@ -37,6 +37,8 @@ pub const SETTINGS: &str = "settings";
 pub const TASKBAR_PINS: &str = "taskbar-pins";
 pub const START_PINS: &str = "start-pins";
 pub const TRAY: &str = "tray";
+/// The addresses of linked calendars, encrypted, and their names.
+pub const CALENDARS: &str = "calendars";
 pub const DESKTOP_PLACES: &str = "desktop-places";
 /// The folders that search is limited to. Empty means everywhere.
 pub const SEARCH_FOLDERS: &str = "search-folders";

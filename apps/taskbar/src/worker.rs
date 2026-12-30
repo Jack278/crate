@@ -16,6 +16,8 @@ use crate_win::shell::AppWindow;
 use crate_win::toasts::Toast;
 use crate_win::wlan;
 
+use crate::calendars;
+
 pub enum Job {
     LoadApps,
     /// Which app does this window belong to?
@@ -35,6 +37,7 @@ pub enum Update {
     Wifi(wlan::State),
     Bluetooth(bluetooth::State),
     Toast(Toast),
+    Calendars(calendars::State),
 }
 
 pub fn start(mail: Mail<Update>, icon_size: i32) -> Sender<Job> {

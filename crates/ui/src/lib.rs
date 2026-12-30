@@ -71,6 +71,19 @@ pub enum Widget {
     Spot(bool),
     /// A plain filled shape.
     Fill(Colour),
+    /// A small heading in the middle of its place.
+    Label(String),
+    /// A date in a month.
+    Day {
+        text: String,
+        today: bool,
+        /// The one whose events are listed.
+        on: bool,
+        /// Belongs to the month before or after.
+        faded: bool,
+        /// One for each calendar that has something on that date.
+        dots: Vec<Colour>,
+    },
 }
 
 pub struct Element<A> {
@@ -395,6 +408,51 @@ pub fn draw<A>(c: &Canvas, t: &Theme, dpi: u32, elements: &[Element<A>], hover: 
                 c.fill(a, px(4) as f32, fill);
             }
             Widget::Fill(colour) => c.fill(a, px(3) as f32, *colour),
+            Widget::Label(text) => c.text(text, a, Align::Centre, Font::Small, t.muted),
+            Widget::Day {
+                text,
+                today,
+                on,
+                faded,
+                dots,
+            } => {
+                let fill = match (today, on, hot) {
+                    (true, ..) => Some(t.accent),
+                    (_, true, _) => Some(t.active),
+                    (_, _, true) => Some(t.hover),
+                    _ => None,
+                };
+                if let Some(fill) = fill {
+                    c.fill(a, radius, fill);
+                }
+                if *today && *on {
+                    c.outline(a.inset(-px(2)), radius, px(1).max(1) as f32, t.accent);
+                }
+                let colour = match (today, faded) {
+                    (true, _) => t.on_accent,
+                    (_, true) => t.muted.fade(0.6),
+                    _ => t.text,
+                };
+                let words = Rect {
+                    bottom: a.bottom - px(4),
+                    ..a
+                };
+                c.text(text, words, Align::Centre, Font::Normal, colour);
+                let (size, step) = (px(4), px(6));
+                let count = dots.len() as i32;
+                let left = a.left + (a.width() - step * count + step - size) / 2;
+                for (i, dot) in dots.iter().enumerate() {
+                    let left = left + step * i as i32;
+                    let area = Rect {
+                        left,
+                        right: left + size,
+                        top: a.bottom - px(7),
+                        bottom: a.bottom - px(7) + size,
+                    };
+                    let colour = if *today { t.on_accent } else { *dot };
+                    c.fill(area, size as f32 / 2.0, colour);
+                }
+            }
         }
     }
 }

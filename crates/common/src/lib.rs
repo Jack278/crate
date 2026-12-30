@@ -7,12 +7,14 @@
 
 pub mod bluetooth;
 pub mod calc;
+pub mod calendar;
 pub mod clock;
 pub mod convert;
 pub mod edit;
 pub mod files;
 pub mod grid;
 pub mod groups;
+pub mod ical;
 pub mod import;
 pub mod import_icons;
 pub mod index;
