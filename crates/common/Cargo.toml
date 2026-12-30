@@ -1,0 +1,19 @@
+[package]
+name = "crate-common"
+description = "Platform-independent logic for the Crate shell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+memchr = "2"
+
+[[bench]]
+name = "search"
+harness = false
+
+[lints]
+workspace = true

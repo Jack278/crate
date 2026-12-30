@@ -1,0 +1,44 @@
+name: Release label
+
+# A pull request into main with the label `release` must also say how the
+# version moves, with exactly one of `release:major`, `release:minor` and
+# `release:patch`. Without `release`, it needs no label and releases nothing.
+# release.yml reads the labels after the merge.
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  release-label:
+    name: Release label
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          labels=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/labels" --paginate --jq '.[].name')
+          bumps=$(grep -E '^release:(major|minor|patch)$' <<< "$labels" || true)
+          count=$(grep -c . <<< "$bumps" || true)
+          if ! grep -qx release <<< "$labels"; then
+            if [ "$count" -gt 0 ]; then
+              echo "::error::Add the label release as well, or remove $(xargs <<< "$bumps")."
+              exit 1
+            fi
+            echo "No label release: merging this releases nothing."
+          elif [ "$count" -ne 1 ]; then
+            echo "::error::A release needs exactly one of release:major, release:minor and release:patch. This has $count."
+            exit 1
+          else
+            echo "Merging this publishes a ${bumps#release:} release."
+          fi

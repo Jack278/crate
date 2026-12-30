@@ -1,0 +1,16 @@
+[package]
+name = "crate-ui"
+description = "The small set of controls that Crate's panels and settings are made of"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+crate-common.workspace = true
+crate-win.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/common",
+    "crates/resources",
+    "crates/ui",
+    "crates/win",
+    "apps/shell-core",
+    "apps/taskbar",
+    "apps/launcher",
+    "apps/desktop",
+    "apps/files",
+    "apps/indexer",
+    "apps/settings",
+    "tools/setup",
+    "tools/probe",
+]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.85"
+repository = "https://github.com/Jack278/Crate"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+crate-common = { path = "crates/common" }
+crate-resources = { path = "crates/resources" }
+crate-ui = { path = "crates/ui" }
+crate-win = { path = "crates/win" }
+windows = "0.101"
+# The two parts of `windows` that its macros and Direct2D types name directly.
+windows-core = "0.101"
+windows-numerics = "0.101"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"

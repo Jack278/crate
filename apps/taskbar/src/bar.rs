@@ -1,0 +1,919 @@
+//! One bar on one monitor: drawing, mouse input and files dropped on it.
+
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+
+use crate_common::groups::Group;
+use crate_common::layout::{scale, BarLayout, Hit, Rect};
+use crate_common::names::{Mode, OPEN_START_MESSAGE, STOP_EVENT};
+use crate_common::settings::Edge;
+use crate_common::tray::{self, Area, Click};
+use crate_ui::menu::{Entry, Item};
+use crate_win::dragdrop::{DropTarget, Effect};
+use crate_win::draw::{glyph, Align, Canvas, Font, Painter};
+use crate_win::monitor::Monitor;
+use crate_win::shell::AppWindow;
+use crate_win::sync::Event;
+use crate_win::window::{self, Handler, Message, Window};
+use crate_win::{audio, bluetooth, power, process, shell, wlan};
+
+use crate::app::App;
+use crate::flyout::Content;
+use crate::worker::detached;
+
+const TIMER_PREVIEW: usize = 1;
+const TIMER_SPRING: usize = 2;
+const TIMER_TIP: usize = 3;
+const PREVIEW_DELAY_MS: u32 = 350;
+/// Holding files over a button this long brings its window forward.
+const SPRING_MS: u32 = 600;
+/// The mouse has to rest this long before a tip appears.
+pub const TIP_MS: u32 = 450;
+pub const DRAG_DISTANCE: i32 = 6;
+
+struct Drag {
+    hit: Hit,
+    start: (i32, i32),
+    at: (i32, i32),
+    moving: bool,
+}
+
+/// Win+N, which the main bar has.
+pub const HOTKEY_NOTIFICATIONS: i32 = 1;
+
+pub struct Bar {
+    app: Rc<App>,
+    monitor: Monitor,
+    painter: Painter,
+    hover: Cell<Option<Hit>>,
+    drag: RefCell<Option<Drag>>,
+    /// The tray icon whose app was told that the mouse is on it.
+    resting: RefCell<Option<tray::TrayIcon>>,
+    /// A program is being dragged over the bar and would be pinned.
+    pinning: Cell<bool>,
+}
+
+/// The layout of a bar window. Tray icons belong to the main monitor only.
+pub fn layout_of(app: &App, window: &Window, monitor: &Monitor) -> BarLayout {
+    let tray = monitor.primary.then(|| app.tray_icons(Area::Visible).len());
+    let apps = app.groups.borrow().len();
+    let has_bluetooth = *app.bluetooth.borrow() != bluetooth::State::Unavailable;
+    BarLayout::new(
+        window.client_size(),
+        monitor.dpi,
+        &app.settings.get(),
+        apps,
+        tray,
+        has_bluetooth,
+    )
+}
+
+fn centred(area: Rect, size: i32) -> Rect {
+    let left = area.left + (area.width() - size) / 2;
+    let top = area.top + (area.height() - size) / 2;
+    Rect {
+        left,
+        top,
+        right: left + size,
+        bottom: top + size,
+    }
+}
+
+impl Bar {
+    pub fn new(app: Rc<App>, monitor: Monitor) -> Self {
+        Self {
+            app,
+            monitor,
+            painter: Painter::default(),
+            hover: Cell::new(None),
+            drag: RefCell::default(),
+            resting: RefCell::default(),
+            pinning: Cell::new(false),
+        }
+    }
+
+    fn px(&self, v: i32) -> i32 {
+        scale(v, self.monitor.dpi)
+    }
+
+    fn layout(&self, window: &Window) -> BarLayout {
+        layout_of(&self.app, window, &self.monitor)
+    }
+
+    fn paint(&self, window: &Window) {
+        let layout = self.layout(window);
+        let background = self.app.theme.get().background;
+        let result = self.painter.paint(
+            &self.app.factory,
+            window,
+            self.monitor.dpi,
+            background,
+            |c| self.draw(c, &layout),
+        );
+        match result {
+            Ok(()) => self.app.frame_drawn(),
+            Err(e) => self.app.log(&format!("frame failed: {e}")),
+        }
+    }
+
+    fn draw(&self, c: &Canvas, layout: &BarLayout) {
+        let theme = self.app.theme.get();
+        let px = |v: i32| self.px(v);
+        let hot = |hit: Hit, area: Rect| {
+            if self.hover.get() == Some(hit) {
+                c.fill(area.inset(px(4)), px(6) as f32, theme.hover);
+            }
+        };
+
+        // Start button: a small crate, three slats.
+        hot(Hit::Start, layout.start);
+        let mark = centred(layout.start, px(18));
+        let slat = (px(18) - 2 * px(2)) / 3;
+        for i in 0..3 {
+            let top = mark.top + i * (slat + px(2));
+            let area = Rect {
+                top,
+                bottom: top + slat,
+                ..mark
+            };
+            c.fill(area, px(1) as f32, theme.accent);
+        }
+
+        self.draw_apps(c, layout);
+        if self.monitor.primary {
+            self.draw_tray(c, layout, &hot);
+        }
+
+        hot(Hit::Clock, layout.clock);
+        let (time, date) = &*self.app.clock.borrow();
+        let half = (layout.clock.top + layout.clock.bottom) / 2;
+        let (align, edge) = if layout.vertical {
+            (Align::Centre, 0)
+        } else {
+            (Align::Right, px(14))
+        };
+        // Two lines that meet in the middle, whatever the size of the bar.
+        let line = |top: i32| Rect {
+            top,
+            bottom: top + px(18),
+            right: layout.clock.right - edge,
+            ..layout.clock
+        };
+        c.text(time, line(half - px(18)), align, Font::Small, theme.text);
+        c.text(date, line(half - px(1)), align, Font::Small, theme.muted);
+        if self.app.notifications.borrow().unread > 0 {
+            let dot = Rect {
+                left: layout.clock.right - px(9),
+                right: layout.clock.right - px(3),
+                top: half - px(3),
+                bottom: half + px(3),
+            };
+            c.fill(dot, px(3) as f32, theme.accent);
+        }
+    }
+
+    fn draw_tray(&self, c: &Canvas, layout: &BarLayout, hot: &dyn Fn(Hit, Rect)) {
+        let theme = self.app.theme.get();
+        let px = |v: i32| self.px(v);
+        let symbol = |text: &str, area: Rect, colour| {
+            c.text(text, area, Align::Centre, Font::Icon, colour);
+        };
+        hot(Hit::Overflow, layout.overflow);
+        symbol(glyph::UP, layout.overflow, theme.muted);
+
+        let drag = self.drag.borrow();
+        let icons = self.app.tray_icons(Area::Visible);
+        for (i, (icon, slot)) in icons.iter().zip(&layout.tray).enumerate() {
+            hot(Hit::Tray(i), *slot);
+            let lifted = drag
+                .as_ref()
+                .is_some_and(|d| d.moving && d.hit == Hit::Tray(i));
+            let area = centred(*slot, px(16));
+            match &icon.image {
+                Some(image) => c.image(image, area, if lifted { 0.3 } else { 1.0 }),
+                None => c.fill(area.inset(px(4)), px(4) as f32, theme.muted),
+            }
+        }
+
+        if let Some((Area::Visible, before)) = &*self.app.tray_target.borrow() {
+            let at = before
+                .as_ref()
+                .and_then(|b| icons.iter().position(|i| i.id == *b))
+                .unwrap_or(icons.len());
+            let line = layout.tray_gap(at, px(3));
+            let line = if layout.vertical {
+                Rect {
+                    left: line.left + px(12),
+                    right: line.right - px(12),
+                    ..line
+                }
+            } else {
+                Rect {
+                    top: line.top + px(8),
+                    bottom: line.bottom - px(8),
+                    ..line
+                }
+            };
+            c.fill(line, px(1) as f32, theme.accent);
+        }
+
+        hot(Hit::Bluetooth, layout.bluetooth);
+        match &*self.app.bluetooth.borrow() {
+            bluetooth::State::Unavailable => {}
+            bluetooth::State::Off => symbol(glyph::BLUETOOTH, layout.bluetooth, theme.muted),
+            bluetooth::State::On(_) => symbol(glyph::BLUETOOTH, layout.bluetooth, theme.text),
+        }
+        hot(Hit::Wifi, layout.wifi);
+        match self.app.wifi.borrow().connected() {
+            Some(_) => symbol(glyph::WIFI, layout.wifi, theme.text),
+            None => symbol(glyph::NO_NETWORK, layout.wifi, theme.muted),
+        }
+        hot(Hit::Volume, layout.volume);
+        let audio = self.app.audio.borrow();
+        let silent = audio.muted || audio.volume.is_none_or(|v| v == 0);
+        let speaker = if silent { glyph::MUTE } else { glyph::VOLUME };
+        symbol(speaker, layout.volume, theme.text);
+    }
+
+    fn draw_apps(&self, c: &Canvas, layout: &BarLayout) {
+        let theme = self.app.theme.get();
+        let px = |v: i32| self.px(v);
+        let drag = self.drag.borrow();
+        let groups = self.app.groups.borrow();
+        let lifted = drag
+            .as_ref()
+            .filter(|d| d.moving)
+            .and_then(|d| match d.hit {
+                Hit::App(from) => Some((from, layout.app_position(d.at.0, d.at.1), d)),
+                _ => None,
+            });
+        // Where a dragged button, or a new pin, is going to be.
+        let mark = |slot: Rect| {
+            let area = slot.inset(px(4));
+            c.fill(area, px(6) as f32, theme.accent.fade(0.18));
+            c.outline(area, px(6) as f32, px(2) as f32, theme.accent);
+        };
+        if let Some(slot) = lifted.and_then(|(_, to, _)| layout.apps.get(to)) {
+            mark(*slot);
+        }
+        for (i, group) in groups.iter().enumerate().take(layout.apps.len()) {
+            // The other buttons make room, as they will be after the drop.
+            let at = match lifted {
+                Some((from, _, _)) if i == from => continue,
+                Some((from, to, _)) => {
+                    let rest = i - usize::from(i > from);
+                    rest + usize::from(rest >= to)
+                }
+                None => i,
+            };
+            if let Some(slot) = layout.apps.get(at) {
+                let hot = lifted.is_none() && self.hover.get() == Some(Hit::App(i));
+                self.draw_app(c, group, *slot, hot);
+            }
+        }
+        if let Some((from, _, d)) = lifted {
+            if let (Some(group), Some(slot)) = (groups.get(from), layout.apps.get(from)) {
+                let by = layout.along(d.at.0 - d.start.0, d.at.1 - d.start.1);
+                let slot = if layout.vertical {
+                    Rect {
+                        top: slot.top + by,
+                        bottom: slot.bottom + by,
+                        ..*slot
+                    }
+                } else {
+                    Rect {
+                        left: slot.left + by,
+                        right: slot.right + by,
+                        ..*slot
+                    }
+                };
+                self.draw_app(c, group, slot, true);
+            }
+        }
+        if self.pinning.get() {
+            let last = *layout.apps.last().unwrap_or(&layout.start);
+            mark(if layout.vertical {
+                Rect {
+                    top: last.bottom,
+                    bottom: last.bottom + last.height(),
+                    ..last
+                }
+            } else {
+                Rect {
+                    left: last.right,
+                    right: last.right + last.width(),
+                    ..last
+                }
+            });
+        }
+    }
+
+    fn draw_app(&self, c: &Canvas, group: &Group<AppWindow>, slot: Rect, hot: bool) {
+        let theme = self.app.theme.get();
+        let px = |v: i32| self.px(v);
+        let active = self.app.active.get();
+        let flashing = self.app.flashing.borrow();
+        let is_active = active.is_some_and(|w| group.windows.contains(&w));
+        let calls = group.windows.iter().any(|w| flashing.contains(&w.key()));
+        let body = slot.inset(px(4));
+        let radius = px(6) as f32;
+        if calls {
+            c.fill(body, radius, theme.accent.fade(0.35));
+        } else if is_active {
+            c.fill(body, radius, theme.active);
+        } else if hot {
+            c.fill(body, radius, theme.hover);
+        }
+        let icon = centred(slot, px(24).min(slot.width()).min(slot.height()));
+        match self.app.icon(&group.key, group.windows.first().copied()) {
+            Some(image) => c.image(&image, icon, 1.0),
+            None => {
+                let name = self.app.app(&group.key).name;
+                let first: String = name.chars().take(1).collect();
+                c.fill(icon, px(4) as f32, theme.field);
+                c.text(&first, icon, Align::Centre, Font::Strong, theme.text);
+            }
+        }
+        // Wide for the active app, a pair of dots for several windows. They
+        // sit on the side of the button nearest to the edge of the screen.
+        let (x, y) = ((slot.left + slot.right) / 2, (slot.top + slot.bottom) / 2);
+        let mark = |from: i32, to: i32, colour| {
+            let (near, far) = (px(2), px(5));
+            let along = |middle: i32| (middle + px(from), middle + px(to));
+            let ((left, right), (top, bottom)) = match self.app.settings.get().bar_edge {
+                Edge::Bottom => (along(x), (slot.bottom - far, slot.bottom - near)),
+                Edge::Top => (along(x), (slot.top + near, slot.top + far)),
+                Edge::Left => ((slot.left + near, slot.left + far), along(y)),
+                Edge::Right => ((slot.right - far, slot.right - near), along(y)),
+            };
+            let area = Rect {
+                left,
+                top,
+                right,
+                bottom,
+            };
+            c.fill(area, px(1) as f32, colour);
+        };
+        match (is_active, group.windows.len()) {
+            (_, 0) => {}
+            (true, _) => mark(-8, 8, theme.accent),
+            (false, 1) => mark(-3, 3, theme.muted),
+            (false, _) => {
+                mark(-7, -1, theme.muted);
+                mark(1, 7, theme.muted);
+            }
+        }
+    }
+
+    fn click(&self, window: &Window, hit: Hit) {
+        self.hide_preview();
+        self.stop_tip(window);
+        let layout = self.layout(window);
+        let open = |content, area| {
+            if let Some(flyout) = self.app.flyout.get() {
+                flyout.toggle(content, window.rect_to_screen(area), self.monitor);
+            }
+        };
+        match hit {
+            Hit::Start => window::broadcast(window::registered_message(OPEN_START_MESSAGE)),
+            Hit::App(i) => self.click_app(window, i),
+            Hit::Tray(i) => self.click_tray(i, Click::Left),
+            Hit::Overflow => open(Content::Overflow, layout.overflow),
+            Hit::Bluetooth => {
+                self.app.bluetooth(bluetooth::Command::Refresh);
+                open(Content::Bluetooth, layout.bluetooth);
+            }
+            Hit::Wifi => {
+                self.app.wifi(wlan::Command::Scan);
+                open(Content::Wifi, layout.wifi);
+            }
+            Hit::Volume => open(Content::Volume, layout.volume),
+            Hit::Clock => {
+                self.app.notifications.borrow_mut().unread = 0;
+                if let Some(toasts) = self.app.toasts.get() {
+                    toasts.clear();
+                }
+                open(Content::Notifications, layout.clock);
+            }
+        }
+    }
+
+    fn click_tray(&self, i: usize, click: Click) {
+        if let Some(icon) = self.app.tray_icons(Area::Visible).get(i) {
+            self.app.click_tray(&icon.icon, click);
+        }
+    }
+
+    fn click_app(&self, window: &Window, i: usize) {
+        // Copy out first: activating a window can call back into us.
+        let Some(group) = self.app.groups.borrow().get(i).cloned() else {
+            return;
+        };
+        match group.windows[..] {
+            [] => self.app.launch(&group.key, Vec::new()),
+            [only] => only.toggle(self.app.active.get() == Some(only)),
+            _ => self.show_preview(window, i),
+        }
+    }
+
+    fn show_preview(&self, window: &Window, i: usize) {
+        let group = self.app.groups.borrow().get(i).cloned();
+        let slot = self.layout(window).apps.get(i).copied();
+        if let (Some(group), Some(slot), Some(preview)) = (group, slot, self.app.preview.get()) {
+            if group.windows.is_empty() {
+                preview.hide();
+            } else {
+                preview.show(&group.windows, window.rect_to_screen(slot), self.monitor);
+            }
+        }
+    }
+
+    fn hide_preview(&self) {
+        if let Some(preview) = self.app.preview.get() {
+            preview.hide();
+        }
+    }
+
+    fn start_menu(&self, window: &Window) {
+        let end = match self.app.mode {
+            Mode::Shell => "Switch back to Explorer",
+            Mode::Alongside => "Close Crate",
+        };
+        enum Choice {
+            Open(String),
+            Files,
+            Settings,
+            Leave,
+            SignOut,
+        }
+        let open = |text: &str, glyph, target: &str| {
+            Item::new(text, Choice::Open(target.to_string())).glyph(glyph)
+        };
+        let rows = vec![
+            Item::new("Files", Choice::Files)
+                .glyph(glyph::FOLDER)
+                .keys("Win+E")
+                .into(),
+            open("Terminal", glyph::TERMINAL, "wt.exe").into(),
+            open("Task Manager", glyph::TASKS, "taskmgr.exe").into(),
+            Entry::Line,
+            open("Windows settings", glyph::SYSTEM, "ms-settings:").into(),
+            Item::new("Crate settings", Choice::Settings)
+                .glyph(glyph::SETTINGS)
+                .into(),
+            Entry::Line,
+            Item::new(end, Choice::Leave).glyph(glyph::UNDO).into(),
+            Item::new("Sign out", Choice::SignOut)
+                .glyph(glyph::SIGN_OUT)
+                .into(),
+        ];
+        match self.app.menu(window, rows) {
+            // Opening things can block on disk and COM, so never do it here.
+            Some(Choice::Open(target)) => detached(move || shell::open(&target)),
+            Some(Choice::Files) => detached(|| process::open_files(&[])),
+            Some(Choice::Settings) => detached(|| process::open_settings("home")),
+            Some(Choice::Leave) => {
+                // Without a watchdog there is nobody to tell, so just leave.
+                if !Event::signal_existing(STOP_EVENT) {
+                    window::quit();
+                }
+            }
+            Some(Choice::SignOut) => {
+                if let Err(e) = power::sign_out() {
+                    self.app.log(&format!("sign out failed: {e}"));
+                }
+            }
+            None => {}
+        }
+    }
+
+    /// The menu for an app button: recent files, then what to do with the app.
+    fn app_menu(&self, window: &Window, i: usize) {
+        enum Choice {
+            File(String),
+            New,
+            Pin,
+            EndTask,
+            Close,
+        }
+        let Some(group) = self.app.groups.borrow().get(i).cloned() else {
+            return;
+        };
+        // Moving the mouse over the open menu must not bring the preview back.
+        window.stop_timer(TIMER_PREVIEW);
+        self.hide_preview();
+        let mut rows: Vec<Entry<Choice>> = Vec::new();
+        for file in self.app.recent_files(&group.key) {
+            let title = file.rsplit('\\').next().unwrap_or(&file).to_string();
+            let item = Item::new(title, Choice::File(file)).glyph(glyph::FILE);
+            rows.push(item.into());
+        }
+        if !rows.is_empty() {
+            rows.insert(0, Entry::Heading("Recent".into()));
+            rows.push(Entry::Line);
+        }
+        let name = self.app.app(&group.key).name;
+        let icon = self.app.icon(&group.key, group.windows.first().copied());
+        rows.push(Item::new(name, Choice::New).icon(icon).into());
+        let (pin, symbol) = if group.pinned {
+            ("Unpin from taskbar", glyph::UNPIN)
+        } else {
+            ("Pin to taskbar", glyph::PIN)
+        };
+        rows.push(Item::new(pin, Choice::Pin).glyph(symbol).into());
+        if !group.windows.is_empty() {
+            let close = match group.windows.len() {
+                1 => "Close window",
+                _ => "Close all windows",
+            };
+            let end = Item::new("End task", Choice::EndTask);
+            rows.push(Entry::Line);
+            rows.push(end.glyph(glyph::TASKS).danger().into());
+            rows.push(Item::new(close, Choice::Close).glyph(glyph::CLOSE).into());
+        }
+        match self.app.menu(window, rows) {
+            Some(Choice::File(file)) => self.app.launch(&group.key, vec![file]),
+            Some(Choice::New) => self.app.launch(&group.key, Vec::new()),
+            Some(Choice::Pin) => self.app.set_pinned(&group.key, !group.pinned),
+            Some(Choice::EndTask) => self.app.end_task(&group),
+            Some(Choice::Close) => group.windows.iter().for_each(|w| w.close()),
+            None => {}
+        }
+    }
+
+    /// The menu for everything on the bar that is not an app or a tray icon.
+    fn bar_menu(&self, window: &Window, hit: Option<Hit>) {
+        enum Choice {
+            Open(&'static str),
+            Settings(&'static str),
+            DoNotDisturb,
+            Bluetooth(bool),
+        }
+        self.hide_preview();
+        let open = |text: &str, glyph, target| -> Entry<Choice> {
+            Item::new(text, Choice::Open(target)).glyph(glyph).into()
+        };
+        let settings = |text: &str, page| -> Entry<Choice> {
+            Item::new(text, Choice::Settings(page))
+                .glyph(glyph::SETTINGS)
+                .into()
+        };
+        let rows = match hit {
+            Some(Hit::Clock) => {
+                let quiet = self.app.notifications.borrow().do_not_disturb;
+                vec![
+                    Item::new("Do not disturb", Choice::DoNotDisturb)
+                        .glyph(glyph::BELL)
+                        .tick(quiet)
+                        .into(),
+                    open(
+                        "Adjust date and time",
+                        glyph::CLOCK,
+                        "ms-settings:dateandtime",
+                    ),
+                    Entry::Line,
+                    settings("Crate settings", "home"),
+                ]
+            }
+            Some(Hit::Bluetooth) => {
+                let on = matches!(*self.app.bluetooth.borrow(), bluetooth::State::On(_));
+                let text = if on {
+                    "Turn Bluetooth off"
+                } else {
+                    "Turn Bluetooth on"
+                };
+                vec![
+                    Item::new(text, Choice::Bluetooth(!on))
+                        .glyph(glyph::BLUETOOTH)
+                        .into(),
+                    open(
+                        "Bluetooth settings",
+                        glyph::SETTINGS,
+                        "ms-settings:bluetooth",
+                    ),
+                ]
+            }
+            Some(Hit::Wifi) => vec![open("Network settings", glyph::WIFI, "ms-settings:network")],
+            Some(Hit::Volume) => {
+                vec![open("Sound settings", glyph::VOLUME, "ms-settings:sound")]
+            }
+            _ => vec![
+                open("Task Manager", glyph::TASKS, "taskmgr.exe"),
+                Entry::Line,
+                settings("Taskbar settings", "taskbar"),
+            ],
+        };
+        match self.app.menu(window, rows) {
+            Some(Choice::Open(target)) => detached(move || shell::open(target)),
+            Some(Choice::Settings(page)) => detached(move || process::open_settings(page)),
+            Some(Choice::DoNotDisturb) => self.app.toggle_do_not_disturb(),
+            Some(Choice::Bluetooth(on)) => self.app.bluetooth(bluetooth::Command::Turn(on)),
+            None => {}
+        }
+    }
+
+    /// Take the tip away, and tell the tray icon that had it.
+    fn stop_tip(&self, window: &Window) {
+        window.stop_timer(TIMER_TIP);
+        self.app.hide_tip();
+        if let Some(icon) = self.resting.take() {
+            self.app.hover_tray(&icon, false);
+        }
+    }
+
+    /// The mouse has rested on something for a moment.
+    fn show_tip(&self, window: &Window) {
+        let layout = self.layout(window);
+        let (text, area) = match self.hover.get() {
+            Some(Hit::Tray(i)) => {
+                let icons = self.app.tray_icons(Area::Visible);
+                if let (Some(icon), Some(slot)) = (icons.get(i), layout.tray.get(i)) {
+                    self.resting.replace(Some(icon.icon.clone()));
+                    let anchor = window.rect_to_screen(*slot);
+                    self.app.rest_on_tray(&icon.icon, anchor, self.monitor);
+                }
+                return;
+            }
+            // Apps with windows show those instead.
+            Some(Hit::App(i)) => {
+                let groups = self.app.groups.borrow();
+                let group = groups.get(i).filter(|g| g.windows.is_empty());
+                match (group, layout.apps.get(i)) {
+                    (Some(group), Some(slot)) => (self.app.app(&group.key).name, *slot),
+                    _ => return,
+                }
+            }
+            Some(Hit::Bluetooth) => {
+                let text = match &*self.app.bluetooth.borrow() {
+                    bluetooth::State::On(all) => {
+                        let connected = all.iter().filter(|d| d.connected);
+                        let names: Vec<_> = connected.map(|d| d.name.as_str()).collect();
+                        match names.is_empty() {
+                            true => "Bluetooth: nothing connected".into(),
+                            false => format!("Bluetooth: {}", names.join(", ")),
+                        }
+                    }
+                    _ => "Bluetooth is off".into(),
+                };
+                (text, layout.bluetooth)
+            }
+            Some(Hit::Wifi) => {
+                let wifi = self.app.wifi.borrow();
+                let text = wifi
+                    .connected()
+                    .map_or("Not connected".into(), |n| n.name());
+                (text, layout.wifi)
+            }
+            Some(Hit::Volume) => {
+                let audio = self.app.audio.borrow();
+                let text = match audio.volume {
+                    None => "No sound output".into(),
+                    Some(_) if audio.muted => "Muted".into(),
+                    Some(level) => format!("Volume: {level}%"),
+                };
+                (text, layout.volume)
+            }
+            Some(Hit::Overflow) => ("Hidden icons".into(), layout.overflow),
+            _ => return,
+        };
+        self.app
+            .tip(&text, window.rect_to_screen(area), self.monitor);
+    }
+
+    fn hovered(&self, window: &Window, hit: Option<Hit>) {
+        if self.hover.replace(hit) == hit {
+            return;
+        }
+        window.redraw();
+        self.stop_tip(window);
+        if hit.is_some() {
+            window.start_timer(TIMER_TIP, TIP_MS, 0);
+        }
+        window.stop_timer(TIMER_PREVIEW);
+        let Some(preview) = self.app.preview.get() else {
+            return;
+        };
+        match hit {
+            // Moving along the bar with a preview open switches straight away.
+            Some(Hit::App(i)) if preview.is_open() => self.show_preview(window, i),
+            Some(Hit::App(_)) => window.start_timer(TIMER_PREVIEW, PREVIEW_DELAY_MS, 0),
+            _ => preview.leave(),
+        }
+    }
+
+    fn drag_to(&self, window: &Window, x: i32, y: i32) {
+        let (started, tray) = {
+            let mut drag = self.drag.borrow_mut();
+            let Some(d) = drag.as_mut() else { return };
+            let far = self.px(DRAG_DISTANCE);
+            let away = (x - d.start.0).abs() > far || (y - d.start.1).abs() > far;
+            let started = !d.moving && away;
+            d.moving |= started;
+            d.at = (x, y);
+            (started, matches!(d.hit, Hit::Tray(_)).then_some(d.hit))
+        };
+        if started {
+            window.stop_timer(TIMER_PREVIEW);
+            self.hide_preview();
+            self.stop_tip(window);
+            if tray.is_some() {
+                // Somewhere to drop icons that should be hidden.
+                let area = window.rect_to_screen(self.layout(window).overflow);
+                if let Some(flyout) = self.app.flyout.get() {
+                    flyout.show_for_drag(area, self.monitor);
+                }
+            }
+        }
+        let moving = self.drag.borrow().as_ref().is_some_and(|d| d.moving);
+        if let Some(Hit::Tray(i)) = tray.filter(|_| moving) {
+            if let Some(icon) = self.app.tray_icons(Area::Visible).get(i) {
+                self.app
+                    .drag_tray(icon, window.to_screen(x, y), self.monitor.dpi);
+            }
+        }
+        window.redraw();
+    }
+
+    fn finish_drag(&self, window: &Window, x: i32, y: i32) {
+        let Some(drag) = self.drag.take() else { return };
+        window.release_mouse();
+        if !drag.moving {
+            return self.click(window, drag.hit);
+        }
+        match drag.hit {
+            Hit::App(from) => {
+                let to = self.layout(window).app_position(x, y);
+                self.app.reorder(from, to);
+            }
+            Hit::Tray(from) => {
+                let icons = self.app.tray_icons(Area::Visible);
+                let target = self.app.stop_tray_drag();
+                if let (Some(icon), Some((area, before))) = (icons.get(from), target) {
+                    self.app.place_tray_icon(&icon.id, area, before.as_deref());
+                }
+            }
+            _ => {}
+        }
+        window.redraw();
+    }
+
+    fn hovered_app(&self) -> Option<usize> {
+        match self.hover.get() {
+            Some(Hit::App(i)) => Some(i),
+            _ => None,
+        }
+    }
+
+    fn press(&self, window: &Window, x: i32, y: i32, double: bool) {
+        match self.layout(window).hit(x, y) {
+            Some(Hit::Tray(i)) if double => self.click_tray(i, Click::Double),
+            Some(hit) => {
+                self.drag.replace(Some(Drag {
+                    hit,
+                    start: (x, y),
+                    at: (x, y),
+                    moving: false,
+                }));
+                window.capture_mouse();
+            }
+            None => {}
+        }
+    }
+}
+
+impl Handler for Bar {
+    fn message(&self, window: &Window, message: Message<'_>) -> Option<isize> {
+        match message {
+            Message::Paint => self.paint(window),
+            Message::MouseMove { x, y } => {
+                if self.drag.borrow().is_some() {
+                    self.drag_to(window, x, y);
+                } else {
+                    self.hovered(window, self.layout(window).hit(x, y));
+                }
+            }
+            Message::MouseLeave => self.hovered(window, None),
+            Message::LeftDown { x, y } => self.press(window, x, y, false),
+            Message::DoubleClick { x, y } => self.press(window, x, y, true),
+            Message::LeftUp { x, y } => self.finish_drag(window, x, y),
+            Message::CaptureLost => {
+                if self.drag.take().is_some_and(|d| d.moving) {
+                    self.app.stop_tray_drag();
+                    window.redraw();
+                }
+            }
+            Message::MiddleUp { x, y } => {
+                if let Some(Hit::App(i)) = self.layout(window).hit(x, y) {
+                    let key = self.app.groups.borrow().get(i).map(|g| g.key.clone());
+                    if let Some(key) = key {
+                        self.app.launch(&key, Vec::new());
+                    }
+                }
+            }
+            Message::RightUp { x, y } => match self.layout(window).hit(x, y) {
+                Some(Hit::Start) => self.start_menu(window),
+                Some(Hit::App(i)) => self.app_menu(window, i),
+                Some(Hit::Tray(i)) => {
+                    self.stop_tip(window);
+                    self.click_tray(i, Click::Right);
+                }
+                hit => self.bar_menu(window, hit),
+            },
+            Message::Wheel { delta, x, y } => {
+                if self.layout(window).hit(x, y) == Some(Hit::Volume) {
+                    self.app.audio(audio::Command::Change(delta / 60));
+                }
+            }
+            Message::Timer(TIMER_PREVIEW) => {
+                window.stop_timer(TIMER_PREVIEW);
+                if let Some(i) = self.hovered_app() {
+                    self.show_preview(window, i);
+                }
+            }
+            Message::Timer(TIMER_TIP) => {
+                window.stop_timer(TIMER_TIP);
+                self.show_tip(window);
+            }
+            Message::Timer(TIMER_SPRING) => {
+                window.stop_timer(TIMER_SPRING);
+                let front = self.hovered_app().and_then(|i| {
+                    let groups = self.app.groups.borrow();
+                    groups.get(i)?.windows.first().copied()
+                });
+                if let Some(w) = front {
+                    w.toggle(false);
+                }
+            }
+            Message::Hotkey(HOTKEY_NOTIFICATIONS) => self.click(window, Hit::Clock),
+            Message::DpiChange => self.app.schedule_rebuild(),
+            _ => return None,
+        }
+        Some(0)
+    }
+}
+
+/// Files dragged onto the bar from other programs.
+pub struct BarDrop {
+    bar: Rc<Bar>,
+    window: Window,
+}
+
+impl BarDrop {
+    pub fn new(bar: Rc<Bar>, window: Window) -> Self {
+        Self { bar, window }
+    }
+}
+
+fn is_program(file: &str) -> bool {
+    let file = file.to_ascii_lowercase();
+    file.ends_with(".exe") || file.ends_with(".lnk")
+}
+
+impl DropTarget for BarDrop {
+    fn over(&self, x: i32, y: i32, files: &[String], _: Option<Effect>) -> Effect {
+        let hit = self.bar.layout(&self.window).hit(x, y);
+        let pinning = hit.is_none() && files.iter().any(|f| is_program(f));
+        if self.bar.pinning.replace(pinning) != pinning {
+            self.window.redraw();
+        }
+        if self.bar.hover.replace(hit) != hit {
+            self.window.redraw();
+            self.window.stop_timer(TIMER_SPRING);
+            if let Some(Hit::App(_)) = hit {
+                self.window.start_timer(TIMER_SPRING, SPRING_MS, 0);
+            }
+        }
+        match hit {
+            Some(Hit::App(_)) => Effect::Open,
+            None if pinning => Effect::Open,
+            _ => Effect::None,
+        }
+    }
+
+    fn left(&self) {
+        self.window.stop_timer(TIMER_SPRING);
+        self.bar.hover.set(None);
+        self.bar.pinning.set(false);
+        self.window.redraw();
+    }
+
+    fn dropped(&self, x: i32, y: i32, files: Vec<String>, _: Effect) {
+        let app = &self.bar.app;
+        self.bar.pinning.set(false);
+        self.window.redraw();
+        match self.bar.layout(&self.window).hit(x, y) {
+            Some(Hit::App(i)) => {
+                let key = app.groups.borrow().get(i).map(|g| g.key.clone());
+                if let Some(key) = key {
+                    app.launch(&key, files);
+                }
+            }
+            None => {
+                for file in files.iter().filter(|f| is_program(f)) {
+                    app.set_pinned(file, true);
+                }
+            }
+            _ => {}
+        }
+    }
+}

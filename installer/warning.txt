@@ -1,0 +1,9 @@
+Crate replaces the Windows taskbar, Start and desktop for your user from your next sign-in. It is an early version, so try it in a virtual machine first if you can.
+
+To get Explorer back at any time, press Ctrl+Alt+Shift+E.
+
+If that does not work, press Ctrl+Shift+Esc, choose "Run new task" and enter:
+
+%LOCALAPPDATA%\Programs\Crate\crate-setup.exe uninstall
+
+Write this down before you continue.

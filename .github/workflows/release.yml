@@ -1,0 +1,152 @@
+name: Release
+
+# Builds the Windows 11 installers, 64-bit and 32-bit.
+#
+# - Merging a pull request with the label `release` into main publishes a GitHub
+#   release. Its label `release:major`, `release:minor` or `release:patch` says
+#   how the version moves. release-label.yml checks that before the merge.
+# - Started by hand on main, it does the same with the chosen bump. Untick
+#   `publish` to only build.
+#
+# The tag of the last release is what the version counts from. The first
+# release takes the version in Cargo.toml.
+#
+# The installer job waits until a reviewer of the `release` environment
+# approves it.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: How the version moves (the first release is always the version in Cargo.toml)
+        type: choice
+        options: [patch, minor, major]
+        default: patch
+      publish:
+        description: Publish a GitHub release
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      publish: ${{ steps.plan.outputs.publish }}
+      version: ${{ steps.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Decide what to do
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BY_HAND: ${{ github.event_name == 'workflow_dispatch' }}
+          BUMP: ${{ inputs.bump }}
+          PUBLISH: ${{ inputs.publish && github.ref == 'refs/heads/main' }}
+        run: |
+          build=$BY_HAND publish=$PUBLISH
+          if [ "$BY_HAND" = false ]; then
+            labels=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq \
+              ".[] | select(.merged_at != null and .merge_commit_sha == \"$GITHUB_SHA\") | .labels[].name")
+            if ! grep -qx release <<< "$labels"; then
+              echo "No merged pull request with the label release, so there is nothing to do."
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            build=true publish=true
+            BUMP=$(sed -n -E 's/^release:(major|minor|patch)$/\1/p' <<< "$labels")
+            if [ "$(grep -c . <<< "$BUMP")" -ne 1 ]; then
+              echo "::error::The pull request needs exactly one of release:major, release:minor and release:patch. Start this workflow by hand to release it."
+              exit 1
+            fi
+          fi
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/tags" --paginate --jq '.[] | "\(.name) \(.commit.sha)"')
+          released=$(grep -E "^v[0-9.]+ $GITHUB_SHA$" <<< "$tags" || true)
+          if [ "$publish" = true ] && [ -n "$released" ]; then
+            echo "::error::This commit is already released as ${released%% *}."
+            exit 1
+          fi
+          version=$(cut -d ' ' -f 1 <<< "$tags" | bash scripts/next-version.sh "$BUMP")
+          printf '%s\n' "build=$build" "publish=$publish" "version=$version" | tee -a "$GITHUB_OUTPUT"
+
+  programs:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - arch: x64
+            target: x86_64-pc-windows-msvc
+          - arch: x86
+            target: i686-pc-windows-msvc
+    env:
+      # Without this, Crate needs the Visual C++ runtime, which Windows lacks.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Add the target
+        run: rustup target add ${{ matrix.target }}
+      - name: Set the version
+        shell: bash
+        run: bash scripts/set-version.sh "${{ needs.plan.outputs.version }}"
+      - name: Test
+        run: cargo test --workspace --locked --target ${{ matrix.target }}
+      - name: Release build
+        run: cargo build --release --workspace --locked --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: programs-${{ matrix.arch }}
+          path: target/${{ matrix.target }}/release/crate-*.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  installer:
+    needs: [plan, programs]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: programs-*
+          path: programs
+      - name: Build the installers
+        shell: pwsh
+        run: |
+          foreach ($arch in "x64", "x86") {
+            $bin = "$PWD\programs\programs-$arch"
+            $count = (Get-Item "$bin\crate-*.exe").Count
+            if ($count -ne 9) { throw "expected 9 programs for $arch, found $count" }
+            & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" /Qp "/DVersion=$env:VERSION" "/DArch=$arch" "/DBin=$bin" installer\crate.iss
+            if ($LASTEXITCODE) { throw "the $arch installer failed" }
+          }
+          Get-FileHash dist\*.exe | ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } |
+            Tee-Object dist\SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers
+          path: dist/*
+          if-no-files-found: error
+      - name: Publish the release
+        if: needs.plan.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "Crate $VERSION" \
+            --generate-notes --notes "Installers for Windows 11. Choose x64 unless you need the 32-bit build (x86). Read [Recovery](https://github.com/$GITHUB_REPOSITORY#recovery) before you install."

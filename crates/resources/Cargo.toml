@@ -1,0 +1,12 @@
+[package]
+name = "crate-resources"
+description = "Build helper that gives each Crate program its name and icon"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
