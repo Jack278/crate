@@ -8,13 +8,16 @@
 pub mod apps;
 pub mod audio;
 pub mod bluetooth;
+pub mod calendars;
 pub mod clipboard;
 pub mod com;
 pub mod dragdrop;
 pub mod draw;
 pub mod driver;
+pub mod ethernet;
 pub mod explorer;
 pub mod files;
+pub mod flight;
 pub mod folders;
 pub mod http;
 pub mod icons;

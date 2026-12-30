@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate_common::groups::Group;
 use crate_common::layout::{scale, BarLayout, Hit, Rect};
-use crate_common::names::{Mode, OPEN_START_MESSAGE, STOP_EVENT};
+use crate_common::names::{Mode, CLOSE_START_MESSAGE, OPEN_START_MESSAGE, STOP_EVENT};
 use crate_common::settings::Edge;
 use crate_common::tray::{self, Area, Click};
 use crate_ui::menu::{Entry, Item};
@@ -15,7 +15,7 @@ use crate_win::monitor::Monitor;
 use crate_win::shell::AppWindow;
 use crate_win::sync::Event;
 use crate_win::window::{self, Handler, Message, Window};
-use crate_win::{audio, bluetooth, power, process, shell, wlan};
+use crate_win::{audio, bluetooth, ethernet, flight, power, process, shell, wlan};
 
 use crate::app::App;
 use crate::flyout::Content;
@@ -68,6 +68,44 @@ pub fn layout_of(app: &App, window: &Window, monitor: &Monitor) -> BarLayout {
     )
 }
 
+/// What the network button shows.
+#[derive(Debug, PartialEq, Eq)]
+enum Link {
+    Ethernet,
+    Wifi(String),
+    /// Wi-Fi is on, but not connected to anything.
+    Waiting,
+    WifiOff,
+    EthernetOff,
+}
+
+impl Link {
+    fn of(ethernet: ethernet::State, wifi: &wlan::State) -> Self {
+        use ethernet::State::{Connected, NoAdapter};
+        match (ethernet, wifi) {
+            // Windows prefers the cable when it has both.
+            (Connected, _) => Self::Ethernet,
+            (_, wifi) if wifi.connected().is_some() => {
+                Self::Wifi(wifi.connected().map(|n| n.name()).unwrap_or_default())
+            }
+            (_, wlan::State::Networks(_) | wlan::State::NeedsLocation) => Self::Waiting,
+            (_, wlan::State::Off) | (NoAdapter, _) => Self::WifiOff,
+            // No Wi-Fi in this computer, or its adapter is switched off.
+            _ => Self::EthernetOff,
+        }
+    }
+
+    fn tip(self) -> String {
+        match self {
+            Self::Ethernet => "Ethernet: connected".into(),
+            Self::Wifi(name) => name,
+            Self::Waiting => "Not connected".into(),
+            Self::WifiOff => "Wi-Fi is off".into(),
+            Self::EthernetOff => "Ethernet is not connected".into(),
+        }
+    }
+}
+
 fn centred(area: Rect, size: i32) -> Rect {
     let left = area.left + (area.width() - size) / 2;
     let top = area.top + (area.height() - size) / 2;
@@ -94,6 +132,10 @@ impl Bar {
 
     fn px(&self, v: i32) -> i32 {
         scale(v, self.monitor.dpi)
+    }
+
+    fn link(&self) -> Link {
+        Link::of(self.app.ethernet.get(), &self.app.wifi.borrow())
     }
 
     fn layout(&self, window: &Window) -> BarLayout {
@@ -170,6 +212,29 @@ impl Bar {
             };
             c.fill(dot, px(3) as f32, theme.accent);
         }
+
+        // Show desktop: a thin line, and the whole strip under the mouse.
+        let strip = layout.desktop;
+        if self.hover.get() == Some(Hit::Desktop) {
+            c.fill(strip, 0.0, theme.active);
+        }
+        let thin = px(1).max(1);
+        let line = if layout.vertical {
+            Rect {
+                left: strip.left + px(16),
+                right: strip.right - px(16),
+                bottom: strip.top + thin,
+                ..strip
+            }
+        } else {
+            Rect {
+                top: strip.top + px(12),
+                bottom: strip.bottom - px(12),
+                right: strip.left + thin,
+                ..strip
+            }
+        };
+        c.fill(line, 0.0, theme.muted.fade(0.5));
     }
 
     fn draw_tray(&self, c: &Canvas, layout: &BarLayout, hot: &dyn Fn(Hit, Rect)) {
@@ -177,6 +242,13 @@ impl Bar {
         let px = |v: i32| self.px(v);
         let symbol = |text: &str, area: Rect, colour| {
             c.text(text, area, Align::Centre, Font::Icon, colour);
+        };
+        // A line through it, with a gap around the line to keep it readable.
+        let crossed = |text: &str, area: Rect| {
+            symbol(text, area, theme.muted);
+            let line = centred(area, px(14));
+            c.diagonal(line, px(4) as f32, theme.background);
+            c.diagonal(line, px(3) as f32 / 2.0, theme.text);
         };
         hot(Hit::Overflow, layout.overflow);
         symbol(glyph::UP, layout.overflow, theme.muted);
@@ -220,13 +292,16 @@ impl Bar {
         hot(Hit::Bluetooth, layout.bluetooth);
         match &*self.app.bluetooth.borrow() {
             bluetooth::State::Unavailable => {}
-            bluetooth::State::Off => symbol(glyph::BLUETOOTH, layout.bluetooth, theme.muted),
+            bluetooth::State::Off => crossed(glyph::BLUETOOTH, layout.bluetooth),
             bluetooth::State::On(_) => symbol(glyph::BLUETOOTH, layout.bluetooth, theme.text),
         }
         hot(Hit::Wifi, layout.wifi);
-        match self.app.wifi.borrow().connected() {
-            Some(_) => symbol(glyph::WIFI, layout.wifi, theme.text),
-            None => symbol(glyph::NO_NETWORK, layout.wifi, theme.muted),
+        match self.link() {
+            Link::Ethernet => symbol(glyph::ETHERNET, layout.wifi, theme.text),
+            Link::Wifi(_) => symbol(glyph::WIFI, layout.wifi, theme.text),
+            Link::Waiting => symbol(glyph::NO_NETWORK, layout.wifi, theme.muted),
+            Link::WifiOff => crossed(glyph::WIFI, layout.wifi),
+            Link::EthernetOff => crossed(glyph::ETHERNET, layout.wifi),
         }
         hot(Hit::Volume, layout.volume);
         let audio = self.app.audio.borrow();
@@ -385,9 +460,11 @@ impl Bar {
             }
             Hit::Wifi => {
                 self.app.wifi(wlan::Command::Scan);
+                self.app.flight(flight::Command::Refresh);
                 open(Content::Wifi, layout.wifi);
             }
             Hit::Volume => open(Content::Volume, layout.volume),
+            Hit::Desktop => shell::ask_for_desktop(),
             Hit::Clock => {
                 self.app.notifications.borrow_mut().unread = 0;
                 if let Some(toasts) = self.app.toasts.get() {
@@ -411,7 +488,7 @@ impl Bar {
         };
         match group.windows[..] {
             [] => self.app.launch(&group.key, Vec::new()),
-            [only] => only.toggle(self.app.active.get() == Some(only)),
+            [only] => only.toggle(shell::foreground() == Some(only)),
             _ => self.show_preview(window, i),
         }
     }
@@ -657,13 +734,7 @@ impl Bar {
                 };
                 (text, layout.bluetooth)
             }
-            Some(Hit::Wifi) => {
-                let wifi = self.app.wifi.borrow();
-                let text = wifi
-                    .connected()
-                    .map_or("Not connected".into(), |n| n.name());
-                (text, layout.wifi)
-            }
+            Some(Hit::Wifi) => (self.link().tip(), layout.wifi),
             Some(Hit::Volume) => {
                 let audio = self.app.audio.borrow();
                 let text = match audio.volume {
@@ -673,6 +744,7 @@ impl Bar {
                 };
                 (text, layout.volume)
             }
+            Some(Hit::Desktop) => ("Show desktop".into(), layout.desktop),
             Some(Hit::Overflow) => ("Hidden icons".into(), layout.overflow),
             _ => return,
         };
@@ -738,8 +810,14 @@ impl Bar {
         let Some(drag) = self.drag.take() else { return };
         window.release_mouse();
         if !drag.moving {
-            return self.click(window, drag.hit);
+            self.click(window, drag.hit);
+            // The Start button closes it by itself.
+            if drag.hit != Hit::Start {
+                close_start();
+            }
+            return;
         }
+        close_start();
         match drag.hit {
             Hit::App(from) => {
                 let to = self.layout(window).app_position(x, y);
@@ -776,9 +854,15 @@ impl Bar {
                 }));
                 window.capture_mouse();
             }
-            None => {}
+            None => close_start(),
         }
     }
+}
+
+/// Close Start after a click. Do it last: once Start has gone, Windows brings
+/// the window before it forward, and a click on its button would minimise it.
+fn close_start() {
+    window::broadcast(window::registered_message(CLOSE_START_MESSAGE));
 }
 
 impl Handler for Bar {
@@ -803,6 +887,7 @@ impl Handler for Bar {
                 }
             }
             Message::MiddleUp { x, y } => {
+                close_start();
                 if let Some(Hit::App(i)) = self.layout(window).hit(x, y) {
                     let key = self.app.groups.borrow().get(i).map(|g| g.key.clone());
                     if let Some(key) = key {
@@ -810,15 +895,18 @@ impl Handler for Bar {
                     }
                 }
             }
-            Message::RightUp { x, y } => match self.layout(window).hit(x, y) {
-                Some(Hit::Start) => self.start_menu(window),
-                Some(Hit::App(i)) => self.app_menu(window, i),
-                Some(Hit::Tray(i)) => {
-                    self.stop_tip(window);
-                    self.click_tray(i, Click::Right);
+            Message::RightUp { x, y } => {
+                close_start();
+                match self.layout(window).hit(x, y) {
+                    Some(Hit::Start) => self.start_menu(window),
+                    Some(Hit::App(i)) => self.app_menu(window, i),
+                    Some(Hit::Tray(i)) => {
+                        self.stop_tip(window);
+                        self.click_tray(i, Click::Right);
+                    }
+                    hit => self.bar_menu(window, hit),
                 }
-                hit => self.bar_menu(window, hit),
-            },
+            }
             Message::Wheel { delta, x, y } => {
                 if self.layout(window).hit(x, y) == Some(Hit::Volume) {
                     self.app.audio(audio::Command::Change(delta / 60));
@@ -915,5 +1003,35 @@ impl DropTarget for BarDrop {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate_common::wifi::Network;
+
+    #[test]
+    fn the_network_button_tells_off_from_not_connected() {
+        use ethernet::State::{Connected, NoAdapter, Unplugged};
+        let network = |connected| Network {
+            ssid: b"Home".to_vec(),
+            profile: None,
+            signal: 80,
+            secured: true,
+            password_kind: None,
+            connected,
+        };
+        let joined = wlan::State::Networks(vec![network(false), network(true)]);
+        let apart = wlan::State::Networks(vec![network(false)]);
+
+        assert_eq!(Link::of(Connected, &joined), Link::Ethernet);
+        assert_eq!(Link::of(Connected, &wlan::State::Off), Link::Ethernet);
+        assert_eq!(Link::of(Unplugged, &joined), Link::Wifi("Home".into()));
+        assert_eq!(Link::of(Unplugged, &apart), Link::Waiting);
+        assert_eq!(Link::of(Unplugged, &wlan::State::Off), Link::WifiOff);
+        let none = wlan::State::NoAdapter;
+        assert_eq!(Link::of(Unplugged, &none), Link::EthernetOff);
+        assert_eq!(Link::of(NoAdapter, &none), Link::WifiOff);
     }
 }

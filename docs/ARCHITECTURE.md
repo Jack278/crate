@@ -113,6 +113,8 @@ The Start of Windows then lies above every other window and keeps the focus, so 
 
 The other shortcuts are ordinary hotkeys that Explorer has when it runs.
 
+The taskbar never takes the focus, so Start cannot tell by itself that the user clicked there. The bar broadcasts `Crate.CloseStart` after every click, except one on the Start button. It does so last: once Start has closed, Windows brings the window before it forward, and the click on its button would minimise it.
+
 ## Menus of tray icons
 
 The menu of a tray icon belongs to its program. Crate only passes the click on. For a hidden icon, the panel stays open while the menu is, so that it is clear which icon the menu is for, and both close together. The panel also closes if no menu appears within 700 ms or when the user goes elsewhere.
@@ -123,13 +125,19 @@ Windows does not say when a program shows a menu. `shell::tray_menu_is_open` ask
 
 `win::bluetooth` has a thread that reads the radio and the paired devices through WinRT and sleeps until Windows reports a change. Devices with both kinds of Bluetooth are listed once. The button is only on the taskbar if the computer has Bluetooth. Windows has no documented way to connect every kind of device, so the panel opens its settings for that.
 
+## Network button
+
+`win::wlan` and `win::ethernet` each have a thread that sleeps until Windows reports a change. The button shows the cable if one is connected, otherwise Wi-Fi. It is crossed out if Wi-Fi is switched off, or if there is no Wi-Fi and no cable is plugged in. Virtual machines and VPNs add Ethernet adapters that are always connected, so only hardware counts.
+
+Flight mode has no documented interface. `win::flight` uses the one that Windows' own settings use. If a version of Windows lacks it, the panel leaves the switch out.
+
 ## Calendar
 
-Clicking the clock opens the notifications with a clock and a month below them. `common::ical` reads the iCalendar format, `common::calendar` does the months, `win::http` downloads and `taskbar::calendars` is the thread that ties them together.
+Clicking the clock opens the notifications with a clock and a month below them. `common::ical` reads the iCalendar format, `common::calendar` does the months, `win::http` downloads and `win::calendars` keeps the list of linked calendars. Calendars are linked on the Calendar page of the settings window, which tries the address first. The taskbar has a thread that reads the list again whenever the settings change, and downloads the events.
 
 - Calendars are linked by their private iCal address, which Google and Outlook both offer. Signing in to them instead would need Crate to be registered with Google and Microsoft. The address only allows reading.
 - Whoever has the address can read the calendar. It is encrypted for the Windows user with DPAPI before it is saved in `calendars`, and is never logged. Only HTTPS is accepted.
-- Without a linked calendar, the thread sleeps and Crate does not use the network. With one, it downloads every 15 minutes, 2 minutes after a failure, and when the panel opens with events older than 5 minutes.
+- Without a linked calendar, or with the calendar switched off on that page, the thread sleeps and Crate does not use the network. With one, it downloads every 15 minutes, 2 minutes after a failure, and when the panel opens with events older than 5 minutes.
 - Events are kept in memory only, so they are missing until the first download after sign-in.
 - The file comes from the internet and a panic would end the taskbar, so the parser skips what it does not understand. A test feeds it damaged files.
 

@@ -4,7 +4,7 @@
 //! run by default:
 //!
 //! ```text
-//! cargo test -p crate-taskbar --test calendar -- --ignored
+//! cargo test -p crate-settings --test calendar -- --ignored
 //! ```
 
 #![cfg(windows)]
@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::time::Duration;
 
+use crate_common::names::SETTINGS_CLASS;
 use crate_win::driver::{click, key, letters, wait_for, windows};
 use crate_win::window::Window;
 
@@ -42,27 +43,20 @@ impl Drop for Running {
 fn a_calendar_can_be_linked() {
     let data = std::env::temp_dir().join(format!("crate-calendar-{}", std::process::id()));
     std::fs::create_dir_all(&data).unwrap();
-    let program = Command::new(env!("CARGO_BIN_EXE_crate-taskbar"))
-        .arg("--alongside")
+    let program = Command::new(env!("CARGO_BIN_EXE_crate-settings"))
+        .arg("calendar")
         .env("LOCALAPPDATA", &data)
         .spawn();
-    let taskbar = Running(program.unwrap(), data.clone());
-    let bar = wait_for(SOON, || taskbar.window("Crate.Bar")).expect("no taskbar");
-    std::thread::sleep(Duration::from_millis(1000));
+    let settings = Running(program.unwrap(), data.clone());
+    // There is only one settings window, so close yours before this runs.
+    let window = wait_for(SOON, || settings.window(SETTINGS_CLASS)).expect("no window");
+    std::thread::sleep(Duration::from_millis(500));
 
-    let px = |v: i32| v * bar.dpi() as i32 / 96;
-    let area = bar.area();
-    click(&bar, area.width() - px(40), area.height() / 2, false);
-    let panel = wait_for(SOON, || taskbar.window("Crate.Flyout")).expect("no panel");
+    let px = |v: i32| v * window.dpi() as i32 / 96;
+    click(&window, px(500), px(227), false);
     std::thread::sleep(Duration::from_millis(300));
-
-    // The button for the calendars, then the one that links Google's.
-    click(&panel, px(330), px(224), false);
-    std::thread::sleep(Duration::from_millis(300));
-    click(&panel, px(180), px(267), false);
-    std::thread::sleep(Duration::from_millis(300));
-    letters(&panel, HOLIDAYS);
-    key(&panel, 0x0D);
+    letters(&window, HOLIDAYS);
+    key(&window, 0x0D);
 
     let file = data.join("Crate").join("calendars.txt");
     let saved = wait_for(SOON, || std::fs::read_to_string(&file).ok()).expect("not linked");

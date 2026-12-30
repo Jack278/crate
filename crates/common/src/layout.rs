@@ -38,6 +38,8 @@ const SLOT: i32 = 48;
 const SLOT_MIN: i32 = 28;
 const TRAY_SLOT: i32 = 32;
 const CLOCK_WIDTH: i32 = 88;
+/// The strip at the very end of the bar that shows the desktop.
+const DESKTOP_SLOT: i32 = 12;
 /// On a bar at the side the clock is as wide as the bar.
 const CLOCK_HEIGHT: i32 = 52;
 
@@ -151,6 +153,7 @@ pub enum Hit {
     Wifi,
     Volume,
     Clock,
+    Desktop,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -165,6 +168,9 @@ pub struct BarLayout {
     pub wifi: Rect,
     pub volume: Rect,
     pub clock: Rect,
+    /// Shows the desktop. It touches the end of the screen, so that the mouse
+    /// cannot miss it.
+    pub desktop: Rect,
     /// The bar runs from top to bottom.
     pub vertical: bool,
 }
@@ -205,6 +211,7 @@ impl BarLayout {
             end -= scale(by, dpi);
             slot(end, scale(by, dpi))
         };
+        let desktop = take(DESKTOP_SLOT);
         let clock = take(if vertical { CLOCK_HEIGHT } else { CLOCK_WIDTH });
         let (mut wifi, mut volume, mut overflow) = Default::default();
         let mut bluetooth = Rect::default();
@@ -247,6 +254,7 @@ impl BarLayout {
             wifi,
             volume,
             clock,
+            desktop,
             vertical,
         }
     }
@@ -277,6 +285,7 @@ impl BarLayout {
             (&self.wifi, Hit::Wifi),
             (&self.volume, Hit::Volume),
             (&self.clock, Hit::Clock),
+            (&self.desktop, Hit::Desktop),
         ] {
             if rect.contains(x, y) {
                 return Some(hit);
@@ -429,14 +438,14 @@ mod tests {
                         all.extend(&l.apps);
                         all.push(l.overflow);
                         all.extend(&l.tray);
-                        all.extend([l.bluetooth, l.wifi, l.volume, l.clock]);
+                        all.extend([l.bluetooth, l.wifi, l.volume, l.clock, l.desktop]);
                         for pair in all.windows(2) {
                             let (a, b) = (l.span(&pair[0]), l.span(&pair[1]));
                             assert!(a.1 <= b.0, "{edge:?} {icons:?} {dpi} {count}");
                         }
                         assert!(l.span(&l.start).0 >= 0);
                         let length = if l.vertical { size.1 } else { size.0 };
-                        assert_eq!(l.span(&l.clock).1, length);
+                        assert_eq!(l.span(&l.desktop).1, length);
                     }
                 }
             }
@@ -471,7 +480,8 @@ mod tests {
         assert_eq!(l.hit(l.tray[0].left, 10), Some(Hit::Tray(0)));
         assert_eq!(l.hit(l.overflow.left, 10), Some(Hit::Overflow));
         assert_eq!(l.hit(l.bluetooth.left, 10), Some(Hit::Bluetooth));
-        assert_eq!(l.hit(1919, 47), Some(Hit::Clock));
+        assert_eq!(l.hit(l.clock.right - 1, 10), Some(Hit::Clock));
+        assert_eq!(l.hit(1919, 47), Some(Hit::Desktop));
         assert_eq!(l.hit(l.apps[1].right + 5, 10), None);
         assert_eq!(l.hit(5, 48), None);
     }

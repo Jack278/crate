@@ -10,19 +10,18 @@ use crate_common::layout::{popup_rect, scale, Rect};
 use crate_common::settings::Edge;
 use crate_common::tray::{Area, Click};
 use crate_common::wifi::{password_ok, Network};
-use crate_ui::typing::{self, Typed};
 use crate_ui::{self as ui, Element, Stack, Widget, PAD};
 use crate_win::audio;
 use crate_win::draw::{glyph, Font, Painter};
 use crate_win::monitor::Monitor;
 use crate_win::text::local_clock;
 use crate_win::window::{self, Handler, Key, Kind, Message, OwnedWindow, Window};
-use crate_win::{bluetooth, clipboard, shell, wlan, Result};
+use crate_win::{bluetooth, clipboard, ethernet, flight, process, shell, wlan, Result};
 
 use crate::app::App;
 use crate::bar::{DRAG_DISTANCE, TIP_MS};
 use crate::calendars;
-use crate::planner::{self, Planner, View};
+use crate::planner::{self, Planner};
 use crate::worker::detached;
 
 const TIMER_TIP: usize = 1;
@@ -57,6 +56,7 @@ enum Action {
     Join,
     Disconnect,
     Bluetooth(bool),
+    Flight(bool),
     OpenPage(&'static str),
     ClearAll,
     ToggleDoNotDisturb,
@@ -171,16 +171,21 @@ impl Flyout {
         self.hover.set(None);
         self.joining.take();
         self.password.take();
-        if content == Content::Notifications {
+        if self.shows_calendar() {
             if let Some(app) = self.app.upgrade() {
                 let mut planner = self.planner.borrow_mut();
-                planner.reset();
+                *planner = Planner::default();
                 planner.load(&app.calendars.borrow());
                 app.calendar(calendars::Command::Opened);
             }
             self.tick();
         }
         self.update();
+    }
+
+    fn shows_calendar(&self) -> bool {
+        let on = |app: Rc<App>| app.settings.get().calendar;
+        self.content.get() == Some(Content::Notifications) && self.app.upgrade().is_some_and(on)
     }
 
     /// Wake up when the next second starts. Only while the clock is on show.
@@ -196,7 +201,6 @@ impl Flyout {
         self.for_drag.set(false);
         self.forget_menu();
         self.stop_tip();
-        self.planner.borrow_mut().reset();
         self.joining.take();
         // Do not keep a typed password in memory longer than needed.
         self.password.take();
@@ -275,17 +279,10 @@ impl Flyout {
         }
     }
 
-    /// New events, or an answer about the calendar that is being linked.
-    pub fn calendars_changed(&self, answer: Option<std::result::Result<(), &'static str>>) {
-        let Some(app) = self.app.upgrade() else {
-            return;
-        };
-        {
-            let mut planner = self.planner.borrow_mut();
-            if let Some(answer) = answer {
-                planner.answer(answer);
-            }
-            planner.load(&app.calendars.borrow());
+    /// There are new events.
+    pub fn calendars_changed(&self) {
+        if let Some(app) = self.app.upgrade() {
+            self.planner.borrow_mut().load(&app.calendars.borrow());
         }
         self.refresh(Content::Notifications);
     }
@@ -316,6 +313,8 @@ impl Flyout {
             Content::Volume => volume(&app.audio.borrow(), m.dpi),
             Content::Wifi => wifi(
                 &app.wifi.borrow(),
+                app.ethernet.get(),
+                app.flight.get(),
                 self.joining.borrow().as_ref(),
                 &self.password.borrow(),
                 m.dpi,
@@ -326,7 +325,8 @@ impl Flyout {
         let px = |v| scale(v, m.dpi);
         let (width, mut full) = stack.size();
         let list = (stack.elements.len(), full);
-        if content == Content::Notifications {
+        let calendar = self.shows_calendar();
+        if calendar {
             let planner = self.planner.borrow();
             let below = planner.build(&app.calendars.borrow(), &app.theme.get(), m.dpi);
             full += below.size().1;
@@ -354,7 +354,7 @@ impl Flyout {
         self.scroll.set(scroll);
         // How much of the notifications is in sight if the calendar stays put.
         let seen = height - (full - list.1);
-        let pinned = content == Content::Notifications && seen >= list.1.min(px(LIST_MIN));
+        let pinned = calendar && seen >= list.1.min(px(LIST_MIN));
         self.pinned.set(pinned.then_some((list.0, seen)));
         for (i, e) in stack.elements.iter_mut().enumerate() {
             let by = match pinned && i >= list.0 {
@@ -418,6 +418,7 @@ impl Flyout {
             }
             Action::Disconnect => app.wifi(wlan::Command::Disconnect),
             Action::Bluetooth(on) => app.bluetooth(bluetooth::Command::Turn(on)),
+            Action::Flight(on) => app.flight(flight::Command::Turn(on)),
             Action::OpenPage(page) => self.open_page(page),
             Action::ClearAll => {
                 app.notifications.borrow_mut().clear();
@@ -438,28 +439,18 @@ impl Flyout {
 
     fn plan(&self, app: &App, action: planner::Action) {
         use planner::Action as Plan;
-        if let Plan::Open(page) = action {
-            return self.open_page(page);
-        }
         {
-            let state = app.calendars.borrow();
+            let feeds = app.calendars.borrow();
             let mut planner = self.planner.borrow_mut();
             match action {
-                Plan::Show(view) => planner.show(view),
-                Plan::Day(day) => planner.select(day, &state),
-                Plan::Step(by) => planner.step(by, &state),
-                Plan::Today => planner.today(&state),
+                Plan::Day(day) => planner.select(day, &feeds),
+                Plan::Step(by) => planner.step(by, &feeds),
+                Plan::Today => planner.today(&feeds),
                 Plan::AllEvents => planner.show_all(),
-                Plan::Link => {
-                    let address = planner.address.text();
-                    if !planner.busy && !address.trim().is_empty() {
-                        planner.busy = true;
-                        app.calendar(calendars::Command::Link(address));
-                    }
+                Plan::Settings => {
+                    self.close();
+                    return detached(|| process::open_settings("calendar"));
                 }
-                Plan::Unlink(id) => app.calendar(calendars::Command::Unlink(id)),
-                Plan::Refresh => app.calendar(calendars::Command::Refresh),
-                Plan::Open(_) => {}
             }
         }
         // Something else may be under the mouse now.
@@ -467,34 +458,20 @@ impl Flyout {
         self.update();
     }
 
-    /// Keys for the calendar and for the address of a new one.
-    fn planner_key(&self, window: &Window, app: &App, key: Key, ctrl: bool, shift: bool) -> bool {
+    fn planner_key(&self, app: &App, key: Key) -> bool {
         use planner::Action as Plan;
-        let (view, typing) = {
-            let planner = self.planner.borrow();
-            (planner.view, planner.typing())
-        };
         let days = |by| {
             let mut planner = self.planner.borrow_mut();
             planner.move_days(by, &app.calendars.borrow());
         };
-        match (view, key) {
-            (View::Link(_), Key::Escape) => self.plan(app, Plan::Show(View::Linked)),
-            (View::Linked, Key::Escape) => self.plan(app, Plan::Show(View::Month)),
-            (View::Link(_), Key::Enter) => self.plan(app, Plan::Link),
-            (View::Link(_), _) if typing => {
-                let mut planner = self.planner.borrow_mut();
-                if typing::key(window, &mut planner.address, key, ctrl, shift) == Typed::Nothing {
-                    return false;
-                }
-            }
-            (View::Month, Key::Left) => days(-1),
-            (View::Month, Key::Right) => days(1),
-            (View::Month, Key::Up) => days(-7),
-            (View::Month, Key::Down) => days(7),
-            (View::Month, Key::PageUp) => self.plan(app, Plan::Step(-1)),
-            (View::Month, Key::PageDown) => self.plan(app, Plan::Step(1)),
-            (View::Month, Key::Home) => self.plan(app, Plan::Today),
+        match key {
+            Key::Left => days(-1),
+            Key::Right => days(1),
+            Key::Up => days(-7),
+            Key::Down => days(7),
+            Key::PageUp => self.plan(app, Plan::Step(-1)),
+            Key::PageDown => self.plan(app, Plan::Step(1)),
+            Key::Home => self.plan(app, Plan::Today),
             _ => return false,
         }
         self.update();
@@ -603,10 +580,8 @@ impl Flyout {
         }
     }
 
-    fn key(&self, window: &Window, app: &App, key: Key, ctrl: bool, shift: bool) -> Option<isize> {
-        if self.content.get() == Some(Content::Notifications)
-            && self.planner_key(window, app, key, ctrl, shift)
-        {
+    fn key(&self, window: &Window, app: &App, key: Key, ctrl: bool) -> Option<isize> {
+        if self.shows_calendar() && self.planner_key(app, key) {
             return Some(0);
         }
         let typing = self.joining.borrow().is_some();
@@ -717,18 +692,8 @@ impl Handler for FlyoutHandler {
                     app.stop_tray_drag();
                 }
             }
-            Message::KeyDown { key, ctrl, shift } => {
-                return f.key(window, &app, key, ctrl, shift);
-            }
+            Message::KeyDown { key, ctrl, .. } => return f.key(window, &app, key, ctrl),
             Message::Char(c) => {
-                let typing =
-                    f.content.get() == Some(Content::Notifications) && f.planner.borrow().typing();
-                if typing {
-                    let mut buffer = [0; 4];
-                    let text = c.encode_utf8(&mut buffer);
-                    f.planner.borrow_mut().address.insert(text);
-                    f.update();
-                }
                 if f.joining.borrow().is_some() {
                     f.password.borrow_mut().insert(c.encode_utf8(&mut [0; 4]));
                     f.update();
@@ -853,6 +818,8 @@ fn volume(state: &audio::State, dpi: u32) -> Stack<Action> {
 
 fn wifi(
     state: &wlan::State,
+    ethernet: ethernet::State,
+    flight: Option<bool>,
     joining: Option<&Network>,
     password: &TextField,
     dpi: u32,
@@ -875,13 +842,39 @@ fn wifi(
         s.button("Connect", true, Action::Join);
         return s;
     }
-    s.heading("Wi-Fi");
+    s.heading("Network");
+    if let Some(on) = flight {
+        let row = Widget::Row {
+            glyph: glyph::FLIGHT,
+            title: "Flight mode".into(),
+            detail: String::new(),
+            mark: if on { glyph::TICK } else { "" },
+            on,
+        };
+        s.add(40, row, Some(Action::Flight(!on)));
+        s.skip(4);
+    }
+    if ethernet == ethernet::State::Connected {
+        let row = Widget::Row {
+            glyph: glyph::ETHERNET,
+            title: "Ethernet".into(),
+            detail: "Connected".into(),
+            mark: glyph::TICK,
+            on: true,
+        };
+        s.add(48, row, None);
+        s.skip(4);
+    }
     match state {
         wlan::State::Unavailable => {
             s.note(24, "Wi-Fi is not available");
             s.button("Network settings", false, settings);
         }
         wlan::State::NoAdapter => s.note(24, "This computer has no Wi-Fi adapter"),
+        wlan::State::Off => {
+            s.note(24, "Wi-Fi is off");
+            s.button("Network settings", false, settings);
+        }
         wlan::State::NeedsLocation => {
             s.note(
                 62,

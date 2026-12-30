@@ -27,7 +27,9 @@ use crate_win::sync::Event;
 use crate_win::text::local_now;
 use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Kind, Message, OwnedWindow, Window};
-use crate_win::{audio, bluetooth, dragdrop, explorer, icons, session, toasts, wlan, Result};
+use crate_win::{
+    audio, bluetooth, dragdrop, ethernet, explorer, flight, icons, session, toasts, wlan, Result,
+};
 
 use crate::bar::{Bar, BarDrop, HOTKEY_NOTIFICATIONS};
 use crate::bubble::Bubble;
@@ -84,9 +86,12 @@ pub struct App {
     pub clock: RefCell<(String, String)>,
     pub audio: RefCell<audio::State>,
     pub wifi: RefCell<wlan::State>,
+    pub ethernet: Cell<ethernet::State>,
+    /// Whether flight mode is on. `None` if it cannot be switched.
+    pub flight: Cell<Option<bool>>,
     pub bluetooth: RefCell<bluetooth::State>,
     pub notifications: RefCell<Notifications>,
-    pub calendars: RefCell<calendars::State>,
+    pub calendars: RefCell<Vec<calendars::Feed>>,
     pub flyout: OnceCell<Rc<Flyout>>,
     pub preview: OnceCell<Rc<Preview>>,
     pub toasts: OnceCell<Rc<Toasts>>,
@@ -112,6 +117,7 @@ pub struct App {
     audio_commands: Sender<audio::Command>,
     wifi_commands: Sender<wlan::Command>,
     bluetooth_commands: Sender<bluetooth::Command>,
+    flight_commands: Sender<flight::Command>,
     calendar_commands: Sender<calendars::Command>,
     updates: Receiver<Update>,
     window_event: Cell<u32>,
@@ -158,6 +164,7 @@ fn run(log: Log) -> Result<()> {
     let dnd_store = store("do-not-disturb");
     let (audio_mail, wifi_mail, toast_mail) = (mail.clone(), mail.clone(), mail.clone());
     let (bluetooth_mail, calendar_mail) = (mail.clone(), mail.clone());
+    let (ethernet_mail, flight_mail) = (mail.clone(), mail.clone());
 
     let app = Rc::new(App {
         mode,
@@ -170,6 +177,8 @@ fn run(log: Log) -> Result<()> {
         clock: RefCell::default(),
         audio: RefCell::default(),
         wifi: RefCell::default(),
+        ethernet: Cell::default(),
+        flight: Cell::default(),
         bluetooth: RefCell::default(),
         notifications: RefCell::new(Notifications::new(
             dnd_store.load().first().is_some_and(|l| l == "on"),
@@ -202,11 +211,13 @@ fn run(log: Log) -> Result<()> {
             move |s| bluetooth_mail.send(Update::Bluetooth(s)),
             |problem| Log::open(session::log_dir().as_deref(), "taskbar").write(problem),
         ),
-        calendar_commands: calendars::start(
-            store(CALENDARS),
-            move |s| calendar_mail.send(Update::Calendars(s)),
+        flight_commands: flight::start(
+            move |s| flight_mail.send(Update::Flight(s)),
             |problem| Log::open(session::log_dir().as_deref(), "taskbar").write(problem),
         ),
+        calendar_commands: calendars::start(move |feeds| {
+            calendar_mail.send(Update::Calendars(feeds))
+        }),
         updates,
         window_event: Cell::new(0),
         pins_message: window::registered_message(PINS_MESSAGE),
@@ -217,6 +228,7 @@ fn run(log: Log) -> Result<()> {
         log,
     });
     let _ = handler.0.set(app.clone());
+    ethernet::start(move |s| ethernet_mail.send(Update::Ethernet(s)));
     window::dark_menus(app.theme.get().dark);
 
     match shell::watch_windows(&control) {
@@ -225,6 +237,7 @@ fn run(log: Log) -> Result<()> {
     }
     shell::watch_moves(control.poster(), POST_MOVED);
     app.job(Job::LoadApps);
+    app.calendar(calendars::Command::Reload(app.settings.get().calendar));
     app.tick_clock();
     app.refresh_windows();
     app.rebuild_bars();
@@ -294,6 +307,7 @@ impl App {
     /// Crate Settings saved something.
     fn reload_settings(&self) {
         self.settings.set(session::settings());
+        self.calendar(calendars::Command::Reload(self.settings.get().calendar));
         self.reload_theme();
         self.schedule_rebuild();
     }
@@ -793,6 +807,10 @@ impl App {
         let _ = self.wifi_commands.send(command);
     }
 
+    pub fn flight(&self, command: flight::Command) {
+        let _ = self.flight_commands.send(command);
+    }
+
     pub fn bluetooth(&self, command: bluetooth::Command) {
         let _ = self.bluetooth_commands.send(command);
     }
@@ -868,15 +886,22 @@ impl App {
                     self.wifi.replace(state);
                     refresh(Content::Wifi);
                 }
+                Update::Ethernet(state) => {
+                    self.ethernet.set(state);
+                    refresh(Content::Wifi);
+                }
+                Update::Flight(state) => {
+                    self.flight.set(state);
+                    refresh(Content::Wifi);
+                }
                 Update::Bluetooth(state) => {
                     self.bluetooth.replace(state);
                     refresh(Content::Bluetooth);
                 }
-                Update::Calendars(mut state) => {
-                    let answer = state.answer.take();
-                    self.calendars.replace(state);
+                Update::Calendars(feeds) => {
+                    self.calendars.replace(feeds);
                     if let Some(flyout) = self.flyout.get() {
-                        flyout.calendars_changed(answer);
+                        flyout.calendars_changed();
                     }
                 }
                 Update::Toast(t) => self.notify(&t.app, &t.title, &t.body),

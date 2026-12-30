@@ -28,6 +28,12 @@ pub const INDEXER_TITLE: &str = "Crate file name index";
 
 /// Broadcast when Start should open, for example from the taskbar button.
 pub const OPEN_START_MESSAGE: &str = "Crate.OpenStart";
+/// Broadcast after a click on the taskbar, which never takes the focus, so Start
+/// would not notice that the user went elsewhere.
+pub const CLOSE_START_MESSAGE: &str = "Crate.CloseStart";
+/// Broadcast when the desktop should show, or the windows come back. The
+/// launcher does it, because it has Win+D and knows which windows it hid.
+pub const SHOW_DESKTOP_MESSAGE: &str = "Crate.ShowDesktop";
 /// Broadcast after another process changed the taskbar's pinned apps.
 pub const PINS_MESSAGE: &str = "Crate.PinsChanged";
 /// Broadcast after Crate Settings saved a change.

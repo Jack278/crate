@@ -1,11 +1,12 @@
 //! What each settings page contains. No state and no windows.
 
+use crate_common::edit::TextField;
 use crate_common::files::views::View;
 use crate_common::settings::{Accent, Edge, Files, Look, Opening, Place, Screen, Settings, Size};
 use crate_common::settings_pages::SECTIONS;
 use crate_ui::{Element, Stack, Widget};
 use crate_win::draw::{glyph, Font};
-use crate_win::theme::{accent, Theme};
+use crate_win::theme::{accent, calendar_colour, Theme};
 
 pub const WIDTH: i32 = 860;
 pub const HEIGHT: i32 = 620;
@@ -21,11 +22,28 @@ pub enum Page {
     Appearance,
     Desktop,
     Taskbar,
+    Calendar,
     Start,
     Search,
     Files,
     FileActions,
     System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    Google,
+    Outlook,
+}
+
+/// A calendar that is being linked.
+#[derive(Debug, Clone)]
+pub struct Linking {
+    pub service: Service,
+    pub address: TextField,
+    /// Trying the address right now.
+    pub busy: bool,
+    pub problem: Option<&'static str>,
 }
 
 /// What the pages show besides the settings themselves.
@@ -35,19 +53,24 @@ pub struct Around {
     pub monitors: Vec<u16>,
     /// The folders that search is limited to.
     pub folders: Vec<String>,
+    /// The names of the linked calendars.
+    pub calendars: Vec<String>,
+    pub linking: Option<Linking>,
     /// The user clicked Uninstall and has not answered the question yet.
     pub removing: bool,
 }
 
 /// As many as there is room for on the page.
 pub const MOST_FOLDERS: usize = 5;
+pub const MOST_CALENDARS: usize = 6;
 
 impl Page {
-    const ALL: [Page; 9] = [
+    const ALL: [Page; 10] = [
         Page::Home,
         Page::Appearance,
         Page::Desktop,
         Page::Taskbar,
+        Page::Calendar,
         Page::Start,
         Page::Search,
         Page::Files,
@@ -62,6 +85,7 @@ impl Page {
             "appearance" => Page::Appearance,
             "desktop" => Page::Desktop,
             "taskbar" => Page::Taskbar,
+            "calendar" => Page::Calendar,
             "start" => Page::Start,
             "search" => Page::Search,
             "files" => Page::Files,
@@ -77,6 +101,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Desktop => "Desktop",
             Page::Taskbar => "Taskbar",
+            Page::Calendar => "Calendar",
             Page::Start => "Start",
             Page::Search => "Search",
             Page::Files => "File display",
@@ -91,6 +116,7 @@ impl Page {
             Page::Appearance => glyph::COLOUR,
             Page::Desktop => glyph::SCREEN,
             Page::Taskbar => glyph::TASKBAR,
+            Page::Calendar => glyph::CALENDAR,
             Page::Start => glyph::START,
             Page::Search => glyph::SEARCH,
             Page::Files => glyph::FOLDER,
@@ -110,6 +136,15 @@ pub enum Action {
     AddFolder,
     /// Stop limiting the search to this folder.
     RemoveFolder(String),
+    /// Show how to link a calendar.
+    StartLinking(Service),
+    StopLinking,
+    /// Link the calendar whose address was pasted.
+    Link,
+    /// The field for the address.
+    Address,
+    /// Forget the calendar at this place in the list.
+    Unlink(usize),
     /// Ask whether Crate should really go, or stop asking.
     AskToRemove(bool),
     /// Uninstall Crate.
@@ -135,6 +170,7 @@ pub fn build(
         Page::Appearance => appearance(&mut b, s, theme),
         Page::Desktop => desktop(&mut b, s),
         Page::Taskbar => taskbar(&mut b, s, &around.monitors),
+        Page::Calendar => calendar(&mut b, s, around, theme),
         Page::Start => start(&mut b, s, &around.monitors, theme),
         Page::Search => search(&mut b, s, &around.folders),
         Page::Files => file_display(&mut b, s),
@@ -439,6 +475,124 @@ fn taskbar(b: &mut Builder, s: &Settings, monitors: &[u16]) {
         s.bar_main,
         |bar_main| Settings { bar_main, ..*s },
     );
+}
+
+fn calendar(b: &mut Builder, s: &Settings, around: &Around, theme: &Theme) {
+    b.switch(
+        "Show the calendar",
+        "A clock, the month and your events, below the notifications",
+        s.calendar,
+        Settings {
+            calendar: !s.calendar,
+            ..*s
+        },
+    );
+    if !s.calendar {
+        return;
+    }
+    b.y += 6;
+    if let Some(linking) = &around.linking {
+        return link_calendar(b, linking);
+    }
+    b.text(b.y, 24, "Linked calendars", Font::Strong, false);
+    let detail = "Crate can only read them, and updates them every 15 minutes";
+    b.text(b.y + 23, 18, detail, Font::Small, true);
+    b.y += 48;
+    let left = SIDE + EDGE;
+    for (i, name) in around.calendars.iter().take(MOST_CALENDARS).enumerate() {
+        let y = b.y;
+        b.place((left, y, card_width(), 38), Widget::Box, None);
+        let mark = Widget::Fill(calendar_colour(i, theme.dark));
+        b.place((left + 18, y + 8, 4, 22), mark, None);
+        let room = card_width() - 44 - 50;
+        b.words((left + 44, y, room, 38), name, Font::Normal, false);
+        let at = (left + card_width() - 36, y + 3, 32, 32);
+        b.place(at, Widget::Symbol(glyph::CLOSE), Some(Action::Unlink(i)));
+        b.y += 38 + 6;
+    }
+    if around.calendars.len() >= MOST_CALENDARS {
+        return;
+    }
+    for (title, service) in [
+        ("Link Google Calendar", Service::Google),
+        ("Link Outlook calendar", Service::Outlook),
+    ] {
+        let at = (left, b.y, card_width(), 38);
+        let row = Widget::Row {
+            glyph: glyph::ADD,
+            title: title.into(),
+            detail: String::new(),
+            mark: "",
+            on: false,
+        };
+        b.place(at, Widget::Box, None);
+        b.place(at, row, Some(Action::StartLinking(service)));
+        b.y += 38 + 6;
+    }
+}
+
+fn link_calendar(b: &mut Builder, linking: &Linking) {
+    type Pages = &'static [(&'static str, &'static str)];
+    let (title, steps, pages): (_, _, Pages) = match linking.service {
+        Service::Google => (
+            "Link Google Calendar",
+            [
+                "1.  Open the settings of Google Calendar and choose your calendar on the left",
+                "2.  Go to \u{201c}Integrate calendar\u{201d}",
+                "3.  Copy the \u{201c}Secret address in iCal format\u{201d} and paste it here",
+            ],
+            &[(
+                "Open Google Calendar settings",
+                "https://calendar.google.com/calendar/r/settings",
+            )],
+        ),
+        Service::Outlook => (
+            "Link Outlook calendar",
+            [
+                "1.  Open Outlook, and in its calendar settings go to \u{201c}Shared calendars\u{201d}",
+                "2.  Under \u{201c}Publish a calendar\u{201d}, choose your calendar and all details",
+                "3.  Publish it, copy the ICS link and paste it here",
+            ],
+            &[
+                ("Personal account", "https://outlook.live.com/calendar/"),
+                ("Work or school", "https://outlook.office.com/calendar/"),
+            ],
+        ),
+    };
+    let button = |text: &str, strong| Widget::Button {
+        text: text.into(),
+        strong,
+    };
+    let private = "Anyone who has the link can read your calendar, so Crate encrypts it";
+    let y = b.card(312, title, private);
+    let (left, room) = (SIDE + EDGE + INSIDE, card_width() - 2 * INSIDE);
+    for (i, step) in steps.into_iter().enumerate() {
+        let at = (left, y + 24 * i as i32, room, 22);
+        b.words(at, step, Font::Normal, false);
+    }
+    let y = y + 82;
+    let each = (room - 8 * (pages.len() as i32 - 1)) / pages.len() as i32;
+    for (i, (name, page)) in pages.iter().enumerate() {
+        let at = (left + (each + 8) * i as i32, y, each, 34);
+        b.place(at, button(name, false), Some(Action::Open(page)));
+    }
+    let field = Widget::Edit {
+        field: linking.address.clone(),
+        hint: "Paste the link here with Ctrl+V",
+        active: !linking.busy,
+    };
+    b.place((left, y + 46, room, 38), field, Some(Action::Address));
+    let status = match linking.busy {
+        true => "Linking\u{2026}",
+        false => linking.problem.unwrap_or_default(),
+    };
+    b.words((left, y + 88, room, 22), status, Font::Normal, true);
+    let half = (room - 8) / 2;
+    let cancel = Some(Action::StopLinking);
+    b.place((left, y + 116, half, 34), button("Cancel", false), cancel);
+    let link = Some(Action::Link).filter(|_| !linking.busy);
+    let at = (left + half + 8, y + 116, half, 34);
+    b.place(at, button("Link calendar", true), link);
 }
 
 fn start(b: &mut Builder, s: &Settings, monitors: &[u16], theme: &Theme) {
@@ -811,6 +965,8 @@ mod tests {
         Around {
             monitors: vec![2, 1, 3, 4, 5],
             folders: vec![r"C:\A folder".into(); MOST_FOLDERS],
+            calendars: vec!["Home".into(); MOST_CALENDARS],
+            linking: None,
             removing: true,
         }
     }
@@ -943,6 +1099,52 @@ mod tests {
         assert!(!actions(false).contains(&Action::Remove));
         assert!(actions(true).contains(&Action::Remove));
         assert!(actions(true).contains(&Action::AskToRemove(false)));
+    }
+
+    #[test]
+    fn calendars_are_linked_here_unless_switched_off() {
+        let on = Settings::default();
+        let off = Settings {
+            calendar: false,
+            ..on
+        };
+        let actions = |s: &Settings, around: &Around| -> Vec<Action> {
+            build(Page::Calendar, s, around, &Theme::of(s), 96)
+                .into_iter()
+                .filter(|e| e.area.left >= SIDE)
+                .filter_map(|e| e.action)
+                .collect()
+        };
+        let one = Around {
+            calendars: vec!["Home".into()],
+            ..Around::default()
+        };
+        let google = Action::StartLinking(Service::Google);
+        assert!(actions(&on, &one).contains(&google));
+        assert!(actions(&on, &one).contains(&Action::Unlink(0)));
+        assert!(!actions(&on, &full()).contains(&google));
+        assert_eq!(actions(&off, &one), [Action::Use(on)]);
+
+        for service in [Service::Google, Service::Outlook] {
+            let mut linking = Linking {
+                service,
+                address: TextField::default(),
+                busy: false,
+                problem: Some("A problem"),
+            };
+            for busy in [false, true] {
+                linking.busy = busy;
+                let around = Around {
+                    linking: Some(linking.clone()),
+                    ..full()
+                };
+                assert_eq!(actions(&on, &around).contains(&Action::Link), !busy);
+                assert!(actions(&on, &around).contains(&Action::StopLinking));
+                for e in build(Page::Calendar, &on, &around, &Theme::of(&on), 96) {
+                    assert!(e.area.bottom <= HEIGHT);
+                }
+            }
+        }
     }
 
     #[test]

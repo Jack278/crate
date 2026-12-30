@@ -164,6 +164,8 @@ pub struct Settings {
     pub bar_icons: Place,
     /// The monitor whose taskbar has the tray, sound and network.
     pub bar_main: Screen,
+    /// The clock and calendar below the notifications.
+    pub calendar: bool,
     /// Where the Start window opens: across, then down.
     pub start: (Place, Place),
     /// The monitor that the Windows key opens Start on.
@@ -193,6 +195,7 @@ impl Default for Settings {
             bar_size: Size::Normal,
             bar_icons: Place::Start,
             bar_main: Screen::Main,
+            calendar: true,
             start: (Place::Centre, Place::Centre),
             start_screen: Screen::Mouse,
             start_names: true,
@@ -253,6 +256,7 @@ impl Settings {
                 "bar-size" => set(&mut s.bar_size, Size::from_word(value)),
                 "bar-icons" => set(&mut s.bar_icons, Place::from_word(value)),
                 "bar-main" => set(&mut s.bar_main, Screen::from_word(value)),
+                "calendar" => set(&mut s.calendar, on_or_off(value)),
                 "start-screen" => set(&mut s.start_screen, Screen::from_word(value)),
                 "start-across" => set(&mut s.start.0, Place::from_word(value)),
                 "start-down" => set(&mut s.start.1, Place::from_word(value)),
@@ -290,6 +294,7 @@ impl Settings {
             ("bar-size", self.bar_size.word()),
             ("bar-icons", self.bar_icons.word()),
             ("bar-main", &bar_main),
+            ("calendar", switch(self.calendar)),
             ("start-across", self.start.0.word()),
             ("start-down", self.start.1.word()),
             ("start-screen", &start_screen),
@@ -339,6 +344,7 @@ mod tests {
                         search_windows: false,
                         search_sums: false,
                         bar_main: Screen::Number(2),
+                        calendar: false,
                         start_screen: Screen::Main,
                         desktop_icon: 59,
                         desktop_icons: false,

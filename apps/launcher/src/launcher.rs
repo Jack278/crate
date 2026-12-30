@@ -10,7 +10,8 @@ use crate_common::edit::{Move, TextField};
 use crate_common::layout::{bar_rect, beside_bar, placed, Rect};
 use crate_common::log::Log;
 use crate_common::names::{
-    Mode, OPEN_START_MESSAGE, PINS_MESSAGE, SETTINGS_MESSAGE, START_PINS, STOP_EVENT, TASKBAR_PINS,
+    Mode, CLOSE_START_MESSAGE, OPEN_START_MESSAGE, PINS_MESSAGE, SETTINGS_MESSAGE,
+    SHOW_DESKTOP_MESSAGE, START_PINS, STOP_EVENT, TASKBAR_PINS,
 };
 use crate_common::settings::{Screen, Settings};
 use crate_common::store::Store;
@@ -168,6 +169,8 @@ struct Launcher {
     updates: Receiver<Update>,
     query_number: Cell<u64>,
     open_message: u32,
+    close_message: u32,
+    desktop_message: u32,
     timing: Timing,
     cover: Cell<Option<Cover>>,
     /// When our Start last took over from the one of Windows.
@@ -248,6 +251,8 @@ fn run(log: Log) -> Result<()> {
         updates,
         query_number: Cell::new(0),
         open_message: window::registered_message(OPEN_START_MESSAGE),
+        close_message: window::registered_message(CLOSE_START_MESSAGE),
+        desktop_message: window::registered_message(SHOW_DESKTOP_MESSAGE),
         timing: Timing::default(),
         cover: Cell::new(None),
         covered: Cell::new(None),
@@ -1768,6 +1773,12 @@ impl Launcher {
         }
     }
 
+    /// Show the desktop, or bring back the windows that this hid before.
+    fn show_desktop(&self) {
+        let hidden = self.hidden.take();
+        self.hidden.replace(shell::show_desktop(&hidden));
+    }
+
     fn message(&self, window: &Window, message: Message<'_>) -> Option<isize> {
         match message {
             Message::Paint => self.paint(window),
@@ -1784,10 +1795,9 @@ impl Launcher {
             Message::Hotkey(HOTKEY_CLIPBOARD) => {
                 workers::detached(|| input_panel::show(Panel::Clipboard));
             }
-            Message::Hotkey(HOTKEY_DESKTOP) => {
-                let hidden = self.hidden.take();
-                self.hidden.replace(shell::show_desktop(&hidden));
-            }
+            Message::Hotkey(HOTKEY_DESKTOP) => self.show_desktop(),
+            // The button at the end of the taskbar.
+            Message::Other { id, .. } if id == self.desktop_message => self.show_desktop(),
             Message::Posted(POST_WINDOWS_START) => self.start_cover(window),
             Message::Timer(TIMER_COVER) => self.keep_covering(window),
             Message::Hotkey(HOTKEY_FILES) => workers::detached(|| process::open_files(&[])),
@@ -1795,6 +1805,11 @@ impl Launcher {
             // A Start button opens it on the monitor that the button is on.
             Message::Other { id, .. } if id == self.open_message => {
                 self.toggle(window, Screen::Mouse);
+            }
+            Message::Other { id, .. } if id == self.close_message => {
+                if window.is_visible() {
+                    self.close(window);
+                }
             }
             Message::Active(false) => {
                 let covered = self.covered.take();

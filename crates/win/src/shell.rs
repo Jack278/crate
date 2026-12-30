@@ -5,7 +5,7 @@ use std::mem::size_of;
 use std::time::{Duration, Instant};
 
 use crate_common::layout::Rect;
-use crate_common::names::TRAY_CLASS;
+use crate_common::names::{SHOW_DESKTOP_MESSAGE, TRAY_CLASS};
 use crate_common::settings_pages::classic_page;
 use crate_common::windows_list::{wants_button, WindowFacts};
 use windows::core::{BOOL, PCWSTR};
@@ -481,6 +481,14 @@ pub fn tray_menu_is_open(owner: u32) -> bool {
             && !facts.cloaked
             && !wants_button(&facts)
     })
+}
+
+/// Ask the launcher to call `show_desktop`. Call it after a click.
+pub fn ask_for_desktop() {
+    // SAFETY: takes a plain value. The click gave us the right to bring windows
+    // to the front, and the launcher needs it to put them back in order.
+    let _ = unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    crate::window::broadcast(registered_message(SHOW_DESKTOP_MESSAGE));
 }
 
 /// Minimise every window, or bring back the ones in `hidden` if nothing has

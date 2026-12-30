@@ -107,6 +107,8 @@ pub mod glyph {
     pub const SEARCH: &str = "\u{E721}";
     pub const WIFI: &str = "\u{E701}";
     pub const NO_NETWORK: &str = "\u{EB55}";
+    pub const ETHERNET: &str = "\u{E839}";
+    pub const FLIGHT: &str = "\u{E709}";
     pub const VOLUME: &str = "\u{E767}";
     pub const MUTE: &str = "\u{E74F}";
     pub const UP: &str = "\u{E70E}";
@@ -127,6 +129,7 @@ pub mod glyph {
     pub const TASKBAR: &str = "\u{E90E}";
     pub const START: &str = "\u{ECA5}";
     pub const SYSTEM: &str = "\u{E770}";
+    pub const CALENDAR: &str = "\u{E787}";
     pub const CLOCK: &str = "\u{E823}";
     pub const UPDATE: &str = "\u{E895}";
     pub const UNDO: &str = "\u{E7A7}";
@@ -627,6 +630,23 @@ impl Canvas {
             self.brush.SetColor(&colour.d2d());
             self.target
                 .DrawRoundedRectangle(&shape, &self.brush, width, None);
+        }
+    }
+
+    /// A straight line from the top left to the bottom right corner of `area`.
+    pub fn diagonal(&self, area: Rect, width: f32, colour: Colour) {
+        let r = rectangle(area);
+        let corner = |x, y| windows_numerics::Vector2 { x, y };
+        // SAFETY: as in `fill`.
+        unsafe {
+            self.brush.SetColor(&colour.d2d());
+            self.target.DrawLine(
+                corner(r.left, r.top),
+                corner(r.right, r.bottom),
+                &self.brush,
+                width,
+                None,
+            );
         }
     }
 

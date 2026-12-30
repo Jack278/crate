@@ -45,6 +45,20 @@ pub fn accent(choice: Accent, dark: bool) -> Colour {
     Colour(if dark { on_dark } else { on_light }, 1.0)
 }
 
+/// What marks the events of a linked calendar, by its place in the list.
+pub fn calendar_colour(at: usize, dark: bool) -> Colour {
+    const ORDER: [Accent; 7] = [
+        Accent::Blue,
+        Accent::Green,
+        Accent::Purple,
+        Accent::Pink,
+        Accent::Teal,
+        Accent::Red,
+        Accent::Orange,
+    ];
+    accent(ORDER[at % ORDER.len()], dark)
+}
+
 impl Theme {
     pub fn current() -> Self {
         Self::of(&session::settings())

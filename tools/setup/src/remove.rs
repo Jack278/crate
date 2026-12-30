@@ -106,7 +106,7 @@ fn running_from(folder: &Path) -> Vec<(u32, String)> {
 
 /// Close the windows of the file manager and wait for it to end. It does not
 /// end while it copies or moves files, and must not be stopped then.
-fn end_file_manager(folder: &Path) -> Outcome {
+pub fn end_file_manager(folder: &Path) -> Outcome {
     let find = || {
         let running = running_from(folder);
         running

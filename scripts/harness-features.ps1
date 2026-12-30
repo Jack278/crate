@@ -116,7 +116,7 @@ $log = "$Out\tray.txt"
 $helper = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$PSScriptRoot\harness-tray.ps1`"", "-Log", "`"$log`""
 foreach ($try in 1..20) { if (Test-Path $log) { break }; Start-Sleep 1 }
 Start-Sleep 2
-$first = $W - 200; $second = $W - 168
+$first = $W - 212; $second = $W - 180
 [Native]::SetCursorPos($first, $bar) | Out-Null; Start-Sleep 2; Shot "86-tray-tip"
 Menu "tray program" $first $bar "87-tray-menu"
 Check "right-click opens the program's own menu" ($menu -eq "Show | Open | Close")

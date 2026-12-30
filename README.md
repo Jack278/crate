@@ -56,10 +56,10 @@ Measure your own computer with `.\scripts\compare.ps1`, after a release build. I
 | Part | Highlights |
 | --- | --- |
 | Files | Tabs you can drag between windows, two panes, folder sizes, colour tags, previews with <kbd>Space</kbd> that play sound and video, bulk rename with a live preview, rules that sort a folder, ZIP files, network computers and shares, undo |
-| Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, Bluetooth, notifications, a clock and calendar that can show your Google and Outlook events, any screen edge, every monitor, and a choice of which one is the main one |
+| Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, Ethernet, flight mode, Bluetooth, notifications, a clock and calendar that can show your Google and Outlook events, any screen edge, every monitor, and a choice of which one is the main one |
 | Start and search | Apps, open windows, files, folders, settings, sums and units, with pins, folders and named sections that scroll. You can choose which folders are searched |
 | Desktop | Wallpaper, icons of any size on every monitor, sorting, rename, drag and drop. Icons, their names and the Recycle Bin can be hidden |
-| Settings | One window for the look, desktop, taskbar, Start, search and files, with a home page that opens every part of Windows settings. Changes apply at once |
+| Settings | One window for the look, desktop, taskbar, calendar, Start, search and files, with a home page that opens every part of Windows settings. Changes apply at once |
 
 If Crate keeps crashing, it hands your session back to Explorer by itself.
 
@@ -133,7 +133,7 @@ Try these in order if something goes wrong:
 | <kbd>Win</kbd>+<kbd>E</kbd> | Files |
 | <kbd>Win</kbd>+<kbd>.</kbd>, <kbd>Win</kbd>+<kbd>V</kbd> | Emoji, clipboard history |
 | <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, <kbd>Print Screen</kbd> | Snipping Tool |
-| <kbd>Win</kbd>+<kbd>D</kbd> | The desktop, and your windows again |
+| <kbd>Win</kbd>+<kbd>D</kbd>, or the strip at the end of the taskbar | The desktop, and your windows again |
 | <kbd>Win</kbd>+<kbd>N</kbd> | Notifications |
 
 On the desktop, hold <kbd>Ctrl</kbd> and turn the mouse wheel to change the size of the icons.

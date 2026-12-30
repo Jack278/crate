@@ -15,6 +15,8 @@ pub enum State {
     #[default]
     Unavailable,
     NoAdapter,
+    /// Switched off in Windows, by flight mode or by a switch on the computer.
+    Off,
     /// Windows wants location permission before it lists networks.
     NeedsLocation,
     Networks(Vec<Network>),
@@ -93,13 +95,14 @@ unsafe extern "system" fn on_event(
     data: *mut L2_NOTIFICATION_DATA,
     context: *mut core::ffi::c_void,
 ) {
-    // Joining, leaving and finished scans. The rest is chatter.
-    const INTERESTING: [i32; 5] = [
+    // Joining, leaving, finished scans and switching off. The rest is chatter.
+    const INTERESTING: [i32; 6] = [
         wlan_notification_acm_connection_complete.0,
         wlan_notification_acm_connection_attempt_fail.0,
         wlan_notification_acm_disconnected.0,
         wlan_notification_acm_scan_complete.0,
         wlan_notification_acm_interface_arrival.0,
+        wlan_notification_acm_interface_removal.0,
     ];
     // SAFETY: Windows passes valid data, and `context` is the sender that the
     // client keeps alive until its handle is closed.
@@ -107,7 +110,13 @@ unsafe extern "system" fn on_event(
         if data.is_null() || context.is_null() {
             return;
         }
-        if INTERESTING.contains(&((*data).NotificationCode as i32)) {
+        let code = (*data).NotificationCode as i32;
+        // Both sources count from the same numbers.
+        let matters = match (*data).NotificationSource {
+            WLAN_NOTIFICATION_SOURCE_MSM => code == wlan_notification_msm_radio_state_change.0,
+            _ => INTERESTING.contains(&code),
+        };
+        if matters {
             let _ = (*context.cast::<Sender<Command>>()).send(Command::Refresh);
         }
     }
@@ -128,7 +137,7 @@ impl Client {
         unsafe {
             WlanRegisterNotification(
                 handle,
-                WLAN_NOTIFICATION_SOURCE_ACM,
+                WLAN_NOTIFICATION_SOURCE_ACM | WLAN_NOTIFICATION_SOURCE_MSM,
                 true,
                 Some(on_event),
                 Some(client.events.cast_const().cast()),
@@ -158,6 +167,9 @@ impl Client {
         let Some(adapter) = self.adapter() else {
             return State::NoAdapter;
         };
+        if self.is_off(&adapter) {
+            return State::Off;
+        }
         let mut list: *mut WLAN_AVAILABLE_NETWORK_LIST = std::ptr::null_mut();
         // SAFETY: the list is only read after success. Its items follow each
         // other in memory, as many as the count says, and it is freed once.
@@ -174,6 +186,41 @@ impl Client {
             let networks = items.iter().map(convert).collect();
             WlanFreeMemory(list.cast());
             State::Networks(tidy(networks))
+        }
+    }
+
+    /// Whether every radio of the adapter is off.
+    fn is_off(&self, adapter: &GUID) -> bool {
+        let mut size = 0;
+        let mut data = std::ptr::null_mut();
+        // SAFETY: the out pointers are live locals. The answer is only read
+        // after success and if it is large enough, then freed once.
+        unsafe {
+            let opcode = wlan_intf_opcode_radio_state;
+            let status = WlanQueryInterface(
+                self.handle,
+                adapter,
+                opcode,
+                None,
+                &mut size,
+                &mut data,
+                None,
+            );
+            if status != 0 || data.is_null() {
+                return false;
+            }
+            let mut off = false;
+            if size as usize >= size_of::<WLAN_RADIO_STATE>() {
+                let state = &*data.cast::<WLAN_RADIO_STATE>();
+                let count = (state.dwNumberOfPhys as usize).min(state.PhyRadioState.len());
+                off = count > 0
+                    && state.PhyRadioState[..count].iter().all(|r| {
+                        r.dot11SoftwareRadioState == dot11_radio_state_off
+                            || r.dot11HardwareRadioState == dot11_radio_state_off
+                    });
+            }
+            WlanFreeMemory(data);
+            off
         }
     }
 

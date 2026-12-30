@@ -268,7 +268,9 @@ If you are ever stuck without a taskbar:
             }
         }
         std::fs::create_dir_all(target).map_err(|e| e.to_string())?;
-        end_files();
+        // Before the first copy, so that a failure does not leave a mixture of
+        // old and new programs.
+        crate::remove::end_file_manager(target)?;
         for exe in ALL_EXES {
             std::fs::copy(source.join(exe), target.join(exe))
                 .map_err(|e| format!("could not copy {exe}: {e}. Is Crate running?"))?;

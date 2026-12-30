@@ -8,6 +8,7 @@ use crate_win::audio;
 use crate_win::bluetooth;
 use crate_win::com::Com;
 use crate_win::draw::Image;
+use crate_win::ethernet;
 use crate_win::explorer::{self, FolderWindow};
 use crate_win::icons;
 use crate_win::mailbox::Mail;
@@ -35,9 +36,12 @@ pub enum Update {
     Recent(String, Vec<String>),
     Audio(audio::State),
     Wifi(wlan::State),
+    Ethernet(ethernet::State),
+    /// Whether flight mode is on. `None` if it cannot be switched.
+    Flight(Option<bool>),
     Bluetooth(bluetooth::State),
     Toast(Toast),
-    Calendars(calendars::State),
+    Calendars(Vec<calendars::Feed>),
 }
 
 pub fn start(mail: Mail<Update>, icon_size: i32) -> Sender<Job> {
