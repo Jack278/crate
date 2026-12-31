@@ -48,7 +48,8 @@ begin
     Result := 'Crate is running. Press Ctrl+Alt+Shift+E to close it, then try again.';
     Exit;
   end;
-  ExtractTemporaryFiles('crate-*.exe');
+  { Setup matches whole destination paths, so the pattern needs the folder. }
+  ExtractTemporaryFiles('{tmp}\crate-*.exe');
   { The page with the warning stands in for the check that --allow-physical skips. }
   if not ExecAndCaptureOutput(ExpandConstant('{tmp}\crate-setup.exe'),
     'install --allow-physical', '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then

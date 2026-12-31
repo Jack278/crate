@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="#speed">Speed</a> &bullet; <a href="#setup">Setup</a> &bullet; <a href="#recovery">Recovery</a> &bullet; <a href="docs/ARCHITECTURE.md">Architecture</a>
+  <a href="#speed">Speed</a> &bullet; <a href="#setup">Setup</a> &bullet; <a href="#recovery">Recovery</a> &bullet; <a href="docs/SHORTCUTS.md">Shortcuts</a> &bullet; <a href="docs/ARCHITECTURE.md">Architecture</a>
 </p>
 
 **A faster replacement for `explorer.exe`.** Crate is a new taskbar, Start, search, tray, desktop and file manager for Windows 11, written in Rust and drawn directly on the graphics card.
@@ -22,8 +22,8 @@
 ![Crate's file manager with tags, folder sizes and a Markdown preview](./images/files.png)
 
 <p align="center">
-  <img src="./images/start.png" alt="Start with pinned apps" width="49%">
-  <img src="./images/search.png" alt="Search showing apps, files and folders" width="49%">
+  <img src="./images/start.png" alt="Start with pinned apps, a folder and named sections" width="49%">
+  <img src="./images/search.png" alt="Search showing apps and files" width="49%">
 </p>
 
 ## Speed
@@ -53,13 +53,29 @@ Measure your own computer with `.\scripts\compare.ps1`, after a release build. I
 
 ## What you get
 
-| Part | Highlights |
+| Part&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Highlights |
 | --- | --- |
-| Files | Tabs you can drag between windows, two panes, folder sizes, colour tags, previews with <kbd>Space</kbd> that play sound and video, bulk rename with a live preview, rules that sort a folder, ZIP files, network computers and shares, undo |
-| Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, Ethernet, flight mode, Bluetooth, notifications, a clock and calendar that can show your Google and Outlook events, any screen edge, every monitor, and a choice of which one is the main one. The clock, sound, network, Bluetooth and hidden icons can be moved, divided and hidden |
-| Start and search | Apps, open windows, files, folders, settings, sums and units, with pins, folders and named sections that scroll. You can choose which folders are searched |
-| Desktop | Wallpaper, a new Windows Spotlight picture every day and an icon to choose between four, icons of any size on every monitor, sorting, rename, drag and drop. Icons, their names and the Recycle Bin can be hidden |
-| Settings | One window for the look, desktop, taskbar, calendar, Start, search and files, with a home page that opens every part of Windows settings. Changes apply at once |
+| <img src="./images/icons/files.png" alt="" width="24" align="top">&nbsp;Files | Tabs you can drag between windows, two panes, folder sizes, colour tags, previews with <kbd>Space</kbd> that play sound and video, bulk rename with a live preview, rules that sort a folder, ZIP files, network computers and shares, undo |
+| <img src="./images/icons/taskbar.png" alt="" width="24" align="top">&nbsp;Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, Ethernet, flight mode, Bluetooth, notifications, a clock and calendar that can show your Google and Outlook events, any screen edge, every monitor, and a choice of which one is the main one. The clock, sound, network, Bluetooth and hidden icons can be moved, divided and hidden |
+| <img src="./images/icons/launcher.png" alt="" width="24" align="top"> Start and search | Apps, open windows, files, folders, settings, sums and units, with pins, folders and named sections that scroll. You can choose which folders are searched |
+| <img src="./images/icons/desktop.png" alt="" width="24" align="top">&nbsp;Desktop | Wallpaper, a new Windows Spotlight picture every day and an icon to choose between four, icons of any size on every monitor, sorting, rename, drag and drop. Icons, their names and the Recycle Bin can be hidden |
+| <img src="./images/icons/settings.png" alt="" width="24" align="top">&nbsp;Settings | One window for the look, desktop, taskbar, calendar, Start, search and files, with a home page that opens every part of Windows settings. Changes apply at once |
+
+![The taskbar with pinned apps, a divider, Bluetooth, Wi-Fi, volume and the clock](./images/taskbar.png)
+
+<p align="center">
+  <img src="./images/calendar.jpg" alt="Notifications, the clock and a calendar with events from three linked calendars" width="49%">
+  <img src="./images/panels.jpg" alt="The network, volume and Bluetooth panels" width="49%">
+</p>
+
+![The desktop with the panel that chooses between four Windows Spotlight pictures](./images/desktop.jpg)
+
+![Two folders side by side in one tab, one of them as pictures](./images/two-panes.png)
+
+<p align="center">
+  <img src="./images/settings-taskbar.png" alt="Settings for the order and position of the taskbar items" width="49%">
+  <img src="./images/settings-calendar.png" alt="Settings for linked calendars" width="49%">
+</p>
 
 If Crate keeps crashing, it hands your session back to Explorer by itself.
 
@@ -124,41 +140,6 @@ Try these in order if something goes wrong:
    ```text
    reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f
    ```
-
-## Shortcuts
-
-| Keys | Opens |
-| --- | --- |
-| <kbd>Win</kbd>, <kbd>Ctrl</kbd>+<kbd>Esc</kbd>, <kbd>Win</kbd>+<kbd>S</kbd>, <kbd>Win</kbd>+<kbd>R</kbd>, <kbd>Alt</kbd>+<kbd>Space</kbd> | Start and search |
-| <kbd>Win</kbd>+<kbd>E</kbd> | Files |
-| <kbd>Win</kbd>+<kbd>.</kbd>, <kbd>Win</kbd>+<kbd>V</kbd> | Emoji, clipboard history |
-| <kbd>Win</kbd>+<kbd>Shift</kbd>+<kbd>S</kbd>, <kbd>Print Screen</kbd> | Snipping Tool |
-| <kbd>Win</kbd>+<kbd>D</kbd>, or the strip at the end of the taskbar | The desktop, and your windows again |
-| <kbd>Win</kbd>+<kbd>N</kbd> | Notifications |
-
-On the desktop, hold <kbd>Ctrl</kbd> and turn the mouse wheel to change the size of the icons.
-
-In Start, type to search. The first character can narrow it down:
-
-| Type | To find |
-| --- | --- |
-| `?report` | Only files and folders |
-| `<budget` | Only open windows, to switch to one |
-| `$sound` | Only pages of Windows settings |
-| `>ipconfig` | Nothing. It runs the command in a window that stays open |
-| `12 * 1.2`, `5 km in miles` | The answer, which <kbd>Enter</kbd> copies |
-| `C:\Users`, `%temp%`, `www.example.com` | That folder, file or page |
-
-| Keys in Start | What they do |
-| --- | --- |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd> | Run as administrator |
-| <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>E</kbd> | Show the file in its folder |
-| <kbd>Ctrl</kbd>+<kbd>C</kbd> | Copy the path of the file |
-| <kbd>F2</kbd> | Rename a folder or a section |
-
-Right-click a pinned app and choose **New section from here** to divide the pins.
-
-On the taskbar, drag the clock, sound, network, Bluetooth or the arrow to change their order. Right-click one of them, or an app, and choose **Add divider before**. Hidden ones come back under **Crate settings > Taskbar > Taskbar items**.
 
 ## Known limits
 
