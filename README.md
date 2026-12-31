@@ -63,6 +63,8 @@ Measure your own computer with `.\scripts\compare.ps1`, after a release build. I
 
 ![The taskbar with pinned apps, a divider, Bluetooth, Wi-Fi, volume and the clock](./images/taskbar.png)
 
+![The batteries of a mouse, headphones and a keyboard on the taskbar, and the panel that lists them](./images/batteries.jpg)
+
 <p align="center">
   <img src="./images/calendar.jpg" alt="Notifications, the clock and a calendar with events from three linked calendars" width="49%">
   <img src="./images/panels.jpg" alt="The network, volume and Bluetooth panels" width="49%">
