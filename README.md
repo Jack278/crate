@@ -56,7 +56,7 @@ Measure your own computer with `.\scripts\compare.ps1`, after a release build. I
 | Part&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; | Highlights |
 | --- | --- |
 | <img src="./images/icons/files.png" alt="" width="24" align="top">&nbsp;Files | Tabs you can drag between windows, two panes, folder sizes, colour tags, previews with <kbd>Space</kbd> that play sound and video, bulk rename with a live preview, rules that sort a folder, ZIP files, network computers and shares, undo |
-| <img src="./images/icons/taskbar.png" alt="" width="24" align="top">&nbsp;Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, Ethernet, flight mode, Bluetooth, notifications, a clock and calendar that can show your Google and Outlook events, any screen edge, every monitor, and a choice of which one is the main one. The clock, sound, network, Bluetooth and hidden icons can be moved, divided and hidden |
+| <img src="./images/icons/taskbar.png" alt="" width="24" align="top">&nbsp;Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, Ethernet, flight mode, Bluetooth, the batteries of wireless mice and headphones, notifications, a clock and calendar that can show your Google and Outlook events, any screen edge, every monitor, and a choice of which one is the main one. The clock, sound, network, Bluetooth and hidden icons can be moved, divided and hidden |
 | <img src="./images/icons/launcher.png" alt="" width="24" align="top"> Start and search | Apps, open windows, files, folders, settings, sums and units, with pins, folders and named sections that scroll. You can choose which folders are searched |
 | <img src="./images/icons/desktop.png" alt="" width="24" align="top">&nbsp;Desktop | Wallpaper, a new Windows Spotlight picture every day and an icon to choose between four, icons of any size on every monitor, sorting, rename, drag and drop. Icons, their names and the Recycle Bin can be hidden |
 | <img src="./images/icons/settings.png" alt="" width="24" align="top">&nbsp;Settings | One window for the look, desktop, taskbar, calendar, Start, search and files, with a home page that opens every part of Windows settings. Changes apply at once |
@@ -148,6 +148,7 @@ Try these in order if something goes wrong:
 - <kbd>Win</kbd> with a number, <kbd>M</kbd>, <kbd>B</kbd>, <kbd>T</kbd> or <kbd>H</kbd> does nothing yet.
 - Windows lists computers on a network only if network discovery is turned on. You can always type a name such as `\\server`.
 - Previews play what Windows itself has a decoder for.
+- Batteries are shown for Bluetooth devices that report theirs to Windows, for Logitech devices with a USB receiver, and for AirPods. Crate warns once when one drops below 20%. **Crate settings > Taskbar > Taskbar items** hides them or only the percentage.
 - The Bluetooth panel switches Bluetooth on and off and lists your devices. Connecting one opens Windows settings.
 
 ## Dependencies

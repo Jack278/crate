@@ -512,7 +512,7 @@ fn taskbar_items(b: &mut Builder, s: &Settings) {
         ],
     );
 
-    const LINE: i32 = 38;
+    const LINE: i32 = 34;
     let entries = s.bar_status.list();
     let count = entries.len();
     let change = |bar_status: Status| Some(Action::Use(Settings { bar_status, ..*s }));
@@ -533,6 +533,7 @@ fn taskbar_items(b: &mut Builder, s: &Settings) {
         let y = top + LINE * i as i32;
         let (symbol, name) = match entry.part {
             Part::Icons => (glyph::UP, "Hidden icons arrow"),
+            Part::Battery => (glyph::BATTERY, "Device batteries"),
             Part::Bluetooth => (glyph::BLUETOOTH, "Bluetooth"),
             Part::Network => (glyph::WIFI, "Wi-Fi and Ethernet"),
             Part::Volume => (glyph::VOLUME, "Volume"),
@@ -542,6 +543,18 @@ fn taskbar_items(b: &mut Builder, s: &Settings) {
         b.place((left, y, 32, 32), Widget::Symbol(symbol), None);
         b.words((left + 42, y, 240, 32), name, Font::Normal, !entry.shown);
         let end = right - INSIDE;
+        if entry.part == Part::Battery {
+            let percent = Widget::Choice {
+                text: "Percentage".into(),
+                on: s.battery_percent,
+            };
+            let battery_percent = !s.battery_percent;
+            let to = Settings {
+                battery_percent,
+                ..*s
+            };
+            b.place((end - 262, y + 2, 110, 28), percent, Some(Action::Use(to)));
+        }
         if i > 0 {
             let at = (end - 136, y, 32, 32);
             let up = change(s.bar_status.moved(i, i - 1));
@@ -1171,15 +1184,15 @@ mod tests {
         };
         let plain = Status::default();
         // One to divide, a switch for each, and arrows but for the two ends.
-        assert_eq!(changes(plain).len(), 1 + 5 + 8);
-        assert!(changes(plain).contains(&plain.toggled(3)));
-        assert!(changes(plain).contains(&plain.moved(4, 3)));
+        assert_eq!(changes(plain).len(), 1 + 6 + 10);
+        assert!(changes(plain).contains(&plain.toggled(4)));
+        assert!(changes(plain).contains(&plain.moved(5, 4)));
         let divided = plain.divided(1);
         assert!(changes(divided).contains(&plain));
         // Moving a divider past another one changes nothing.
         let full = plain.divided(0).divided(2).divided(5);
         assert!(!full.can_divide());
-        assert_eq!(changes(full).len(), 8 + 14);
+        assert_eq!(changes(full).len(), 9 + 16);
     }
 
     #[test]

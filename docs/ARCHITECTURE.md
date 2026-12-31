@@ -4,7 +4,7 @@
 
 ```text
 apps/shell-core   Watchdog, startup apps, recovery hotkey. Winlogon starts this.
-apps/taskbar      Bars, previews, tray, volume, Wi-Fi, Bluetooth and notification panels.
+apps/taskbar      Bars, previews, tray, volume, Wi-Fi, Bluetooth, battery and notification panels.
 apps/launcher     Start and search.
 apps/desktop      Wallpaper and icons.
 apps/files        The file manager.
@@ -123,11 +123,25 @@ Windows does not say when a program shows a menu. `shell::tray_menu_is_open` ask
 
 ## The group with the clock
 
-`common::status` keeps the order of the clock, sound, network, Bluetooth and tray icons, which of them are hidden, and the dividers. `BarLayout` places this group and the block of Start and apps. If both have the same place they are next to each other, and otherwise only one in the middle gives way. Hiding the arrow leaves the tray icons that are always shown. Changing the order only redraws the bar. Its window is made again only for another edge, size or monitor.
+`common::status` keeps the order of the clock, sound, network, Bluetooth, batteries and tray icons, which of them are hidden, and the dividers. `BarLayout` places this group and the block of Start and apps. If both have the same place they are next to each other, and otherwise only one in the middle gives way. Hiding the arrow leaves the tray icons that are always shown. Changing the order only redraws the bar. Its window is made again only for another edge, size or monitor.
 
 ## Bluetooth
 
 `win::bluetooth` has a thread that reads the radio and the paired devices through WinRT and sleeps until Windows reports a change. Devices with both kinds of Bluetooth are listed once. The button is only on the taskbar if the computer has Bluetooth. Windows has no documented way to connect every kind of device, so the panel opens its settings for that.
+
+## Batteries
+
+`win::battery` has a thread that reads the batteries of wireless devices, and `common::battery` understands the formats and decides when to warn. The thread sleeps while the batteries are hidden, and there are no warnings then. No single source knows every device:
+
+| Devices | Source |
+| --- | --- |
+| Most Bluetooth headphones, mice and keyboards | A property that Windows keeps for each connected device. Read every minute |
+| Logitech devices with a USB receiver | HID++, asked through the receiver every 5 minutes, or every minute until there is an answer. The last level counts for an hour, because a mouse that sleeps does not answer |
+| AirPods and Beats | Their Bluetooth broadcast, heard for 4 seconds every 5 minutes, and only while a pair is connected. It has steps of 10% |
+
+- Logitech's own program talks to the same devices. Every request has a mark, so that answers to others, and late ones, are not mixed up. No answer never means that a feature is missing.
+- The broadcast of AirPods does not say whose they are. Crate takes the strongest one of the same model as the pair that is connected.
+- There is one warning when a battery drops below 20%, and another only after it was charged or above 25%.
 
 ## Network button
 
@@ -213,6 +227,8 @@ The taskbar is essential. If the launcher or desktop keeps crashing, Crate gives
 | --- | --- | --- |
 | Tray messages sent to `Shell_TrayWnd` | Format could change in any update | Strict parser; `crate-probe risks` checks adding, removing and position |
 | `SetTaskmanWindow` | Could disappear | Looked up by name and skipped if missing |
+| Battery level and connection of a Bluetooth device, two properties without a published name | Could change in any update | Those devices are then not listed |
+| Broadcast of AirPods | Format is inferred, and Apple could change it | Strict parser. They are then not listed |
 | `IPolicyConfig`, to change the sound output | Could change in any update | Failure leaves the output as it was. Switching has not been tried |
 | `StartupApproved` values | Format is inferred | Unknown or missing values count as enabled |
 | Notification file in `%LOCALAPPDATA%` | Could move | Only its size and date are read, as a hint. Notifications are also read every 30 seconds |
@@ -239,6 +255,7 @@ The taskbar is essential. If the launcher or desktop keeps crashing, Crate gives
 - Events cannot be added or changed from Crate, and there are no reminders.
 - Wi-Fi networks with enterprise sign-in cannot be joined from Crate.
 - Bluetooth devices are connected and added in Windows settings.
+- Headphones that do not report their battery to Windows, and receivers of other companies than Logitech, are not listed among the batteries.
 - The index covers NTFS drives only.
 - `RunOnce` entries are not run.
 - A taskbar that hangs after its first frame is not detected. Use the recovery hotkey.

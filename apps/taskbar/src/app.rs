@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, Sender};
 
+use crate_common::battery::{Battery, Warnings};
 use crate_common::clock::ms_until_next_minute;
 use crate_common::groups::{Group, Order};
 use crate_common::layout::{bar_rect, beside_bar, scale, Rect};
@@ -13,7 +14,7 @@ use crate_common::names::*;
 use crate_common::notify::Notifications;
 use crate_common::placement::Placements;
 use crate_common::settings::Settings;
-use crate_common::status::Status;
+use crate_common::status::{self, Status};
 use crate_common::store::Store;
 use crate_common::tray::{self, Area, Click, Command, IconKey, Part, TrayModel, TrayOrder};
 use crate_common::windows_list::merge_order;
@@ -29,7 +30,8 @@ use crate_win::text::local_now;
 use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Kind, Message, OwnedWindow, Window};
 use crate_win::{
-    audio, bluetooth, dragdrop, ethernet, explorer, flight, icons, session, toasts, wlan, Result,
+    audio, battery, bluetooth, dragdrop, ethernet, explorer, flight, icons, session, toasts, wlan,
+    Result,
 };
 
 use crate::bar::{Bar, BarDrop, HOTKEY_NOTIFICATIONS};
@@ -91,6 +93,9 @@ pub struct App {
     /// Whether flight mode is on. `None` if it cannot be switched.
     pub flight: Cell<Option<bool>>,
     pub bluetooth: RefCell<bluetooth::State>,
+    /// The wireless devices whose battery is known.
+    pub batteries: RefCell<Vec<Battery>>,
+    battery_warnings: RefCell<Warnings>,
     pub notifications: RefCell<Notifications>,
     pub calendars: RefCell<Vec<calendars::Feed>>,
     pub flyout: OnceCell<Rc<Flyout>>,
@@ -118,6 +123,7 @@ pub struct App {
     audio_commands: Sender<audio::Command>,
     wifi_commands: Sender<wlan::Command>,
     bluetooth_commands: Sender<bluetooth::Command>,
+    battery_commands: Sender<battery::Command>,
     flight_commands: Sender<flight::Command>,
     calendar_commands: Sender<calendars::Command>,
     updates: Receiver<Update>,
@@ -166,6 +172,7 @@ fn run(log: Log) -> Result<()> {
     let (audio_mail, wifi_mail, toast_mail) = (mail.clone(), mail.clone(), mail.clone());
     let (bluetooth_mail, calendar_mail) = (mail.clone(), mail.clone());
     let (ethernet_mail, flight_mail) = (mail.clone(), mail.clone());
+    let battery_mail = mail.clone();
 
     let app = Rc::new(App {
         mode,
@@ -181,6 +188,8 @@ fn run(log: Log) -> Result<()> {
         ethernet: Cell::default(),
         flight: Cell::default(),
         bluetooth: RefCell::default(),
+        batteries: RefCell::default(),
+        battery_warnings: RefCell::default(),
         notifications: RefCell::new(Notifications::new(
             dnd_store.load().first().is_some_and(|l| l == "on"),
         )),
@@ -212,6 +221,7 @@ fn run(log: Log) -> Result<()> {
             move |s| bluetooth_mail.send(Update::Bluetooth(s)),
             |problem| Log::open(session::log_dir().as_deref(), "taskbar").write(problem),
         ),
+        battery_commands: battery::start(move |b| battery_mail.send(Update::Batteries(b))),
         flight_commands: flight::start(
             move |s| flight_mail.send(Update::Flight(s)),
             |problem| Log::open(session::log_dir().as_deref(), "taskbar").write(problem),
@@ -239,6 +249,7 @@ fn run(log: Log) -> Result<()> {
     shell::watch_moves(control.poster(), POST_MOVED);
     app.job(Job::LoadApps);
     app.calendar(calendars::Command::Reload(app.settings.get().calendar));
+    app.watch_batteries();
     app.tick_clock();
     app.refresh_windows();
     app.rebuild_bars();
@@ -310,6 +321,7 @@ impl App {
         let new = session::settings();
         let old = self.settings.replace(new);
         self.calendar(calendars::Command::Reload(new.calendar));
+        self.watch_batteries();
         self.reload_theme();
         // New windows flicker, so only make them if they go somewhere else.
         let place = |s: &Settings| (s.bar_edge, s.bar_size, s.bar_main);
@@ -322,8 +334,13 @@ impl App {
 
     /// Change what is in the group with the clock, and remember it.
     pub fn change_status(&self, change: impl Fn(Status) -> Status) {
+        self.change_settings(|s| s.bar_status = change(s.bar_status));
+        self.watch_batteries();
+    }
+
+    pub fn change_settings(&self, change: impl FnOnce(&mut Settings)) {
         let mut settings = session::settings();
-        settings.bar_status = change(settings.bar_status);
+        change(&mut settings);
         self.settings.set(settings);
         if let Err(e) = session::save_settings(&settings) {
             self.log(&format!("could not save settings: {e}"));
@@ -842,6 +859,16 @@ impl App {
         let _ = self.bluetooth_commands.send(command);
     }
 
+    pub fn battery(&self, command: battery::Command) {
+        let _ = self.battery_commands.send(command);
+    }
+
+    /// Only ask devices about their batteries if somebody wants to know.
+    fn watch_batteries(&self) {
+        let on = self.settings.get().bar_status.shows(status::Part::Battery);
+        self.battery(battery::Command::Watch(on));
+    }
+
     pub fn calendar(&self, command: calendars::Command) {
         let _ = self.calendar_commands.send(command);
     }
@@ -924,6 +951,15 @@ impl App {
                 Update::Bluetooth(state) => {
                     self.bluetooth.replace(state);
                     refresh(Content::Bluetooth);
+                    self.battery(battery::Command::Refresh);
+                }
+                Update::Batteries(all) => {
+                    for b in self.battery_warnings.borrow_mut().check(&all) {
+                        let body = format!("{}% left. Charge it soon.", b.percent);
+                        self.notify("Battery low", &b.name, &body);
+                    }
+                    self.batteries.replace(all);
+                    refresh(Content::Battery);
                 }
                 Update::Calendars(feeds) => {
                     self.calendars.replace(feeds);

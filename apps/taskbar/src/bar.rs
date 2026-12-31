@@ -3,6 +3,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use crate_common::battery::{self, Battery};
 use crate_common::groups::Group;
 use crate_common::layout::{scale, BarLayout, Button, Hit, Rect};
 use crate_common::names::{Mode, CLOSE_START_MESSAGE, OPEN_START_MESSAGE, STOP_EVENT};
@@ -83,6 +84,7 @@ fn layout_with(
         buttons,
         tray,
         has_bluetooth,
+        app.batteries.borrow().len(),
     )
 }
 
@@ -132,6 +134,16 @@ fn centred(area: Rect, size: i32) -> Rect {
         top,
         right: left + size,
         bottom: top + size,
+    }
+}
+
+pub fn kind_glyph(kind: battery::Kind) -> &'static str {
+    match kind {
+        battery::Kind::Mouse => glyph::MOUSE,
+        battery::Kind::Keyboard => glyph::KEYBOARD,
+        battery::Kind::Headphones => glyph::HEADPHONES,
+        battery::Kind::Gamepad => glyph::GAMEPAD,
+        battery::Kind::Other => glyph::BLUETOOTH,
     }
 }
 
@@ -397,6 +409,18 @@ impl Bar {
             c.fill(line, px(1) as f32, theme.accent);
         }
 
+        if let (Some(first), Some(last)) = (layout.batteries.first(), layout.batteries.last()) {
+            let all = Rect {
+                right: last.right,
+                bottom: last.bottom,
+                ..*first
+            };
+            hot(Hit::Battery, all);
+            let batteries = self.app.batteries.borrow();
+            for (battery, slot) in battery::shown(&batteries).iter().zip(&layout.batteries) {
+                self.draw_battery(c, battery, *slot);
+            }
+        }
         if !hidden(layout.bluetooth) {
             hot(Hit::Bluetooth, layout.bluetooth);
             match &*self.app.bluetooth.borrow() {
@@ -423,6 +447,82 @@ impl Bar {
         let silent = audio.muted || audio.volume.is_none_or(|v| v == 0);
         let speaker = if silent { glyph::MUTE } else { glyph::VOLUME };
         symbol(speaker, layout.volume, theme.text);
+    }
+
+    /// What the device is, how full it is as a picture, and the number. A low
+    /// one is red with an exclamation mark.
+    fn draw_battery(&self, c: &Canvas, battery: &Battery, slot: Rect) {
+        let theme = self.app.theme.get();
+        let px = |v: i32| self.px(v);
+        let settings = self.app.settings.get();
+        let vertical = settings.bar_edge.is_side();
+        let place = |area: Rect, left: i32, width: i32, height: i32| {
+            let top = (area.top + area.bottom - px(height)) / 2;
+            Rect {
+                left: area.left + px(left),
+                right: area.left + px(left + width),
+                top,
+                bottom: top + px(height),
+            }
+        };
+        // On a bar at the side the number is below the rest.
+        let row = match vertical {
+            true => Rect {
+                left: (slot.left + slot.right - px(52)) / 2,
+                bottom: slot.top + px(32),
+                ..slot
+            },
+            false => slot,
+        };
+        let symbol = place(row, 5, 18, 18);
+        let kind = kind_glyph(battery.kind);
+        c.text(kind, symbol, Align::Centre, Font::Icon, theme.text);
+
+        let low = battery.is_low();
+        let colour = if low { theme.danger } else { theme.text };
+        let body = place(row, 26, 20, 12);
+        c.outline(body, px(3) as f32, px(1).max(1) as f32, colour);
+        c.fill(place(row, 47, 2, 4), px(1) as f32, colour);
+        let inside = body.inset(px(2));
+        let full = inside.width() * i32::from(battery.percent) / 100;
+        let level = Rect {
+            right: inside.left + full.max(px(1)),
+            ..inside
+        };
+        let filled = if battery.charging {
+            theme.accent
+        } else {
+            colour
+        };
+        c.fill(level, px(1) as f32, filled);
+        if low {
+            let left = (body.left + body.right - px(2)) / 2;
+            let part = |top: i32, height: i32| Rect {
+                left,
+                right: left + px(2),
+                top: body.top + px(top),
+                bottom: body.top + px(top + height),
+            };
+            c.fill(part(2, 5), 0.0, colour);
+            c.fill(part(8, 2), 0.0, colour);
+        }
+
+        if !settings.battery_percent {
+            return;
+        }
+        let number = match vertical {
+            true => Rect {
+                top: slot.top + px(27),
+                bottom: slot.top + px(45),
+                ..slot
+            },
+            false => Rect {
+                left: slot.left + px(50),
+                ..slot
+            },
+        };
+        let text = format!("{}%", battery.percent);
+        c.text(&text, number, Align::Centre, Font::Small, colour);
     }
 
     fn draw_apps(&self, c: &Canvas, base: &BarLayout, layout: &BarLayout) {
@@ -582,6 +682,11 @@ impl Bar {
             Hit::AppDivider(_) | Hit::Divider(_) => {}
             Hit::Tray(i) => self.click_tray(i, Click::Left),
             Hit::Overflow => open(Content::Overflow, layout.overflow),
+            Hit::Battery => {
+                self.app.battery(crate_win::battery::Command::Refresh);
+                let area = layout.batteries.first().copied();
+                open(Content::Battery, area.unwrap_or_default());
+            }
             Hit::Bluetooth => {
                 self.app.bluetooth(bluetooth::Command::Refresh);
                 open(Content::Bluetooth, layout.bluetooth);
@@ -757,6 +862,7 @@ impl Bar {
             Settings(&'static str),
             DoNotDisturb,
             Bluetooth(bool),
+            BatteryPercent,
             /// Take away a divider between apps.
             JoinApps(String),
             /// Change the part with this place in the group with the clock.
@@ -799,6 +905,18 @@ impl Bar {
                     ),
                     Entry::Line,
                     settings("Crate settings", "home"),
+                ]
+            }
+            Some(Hit::Battery) => {
+                let on = self.app.settings.get().battery_percent;
+                let percent = Item::new("Show percentage", Choice::BatteryPercent);
+                vec![
+                    percent.glyph(glyph::BATTERY).tick(on).into(),
+                    open(
+                        "Bluetooth settings",
+                        glyph::SETTINGS,
+                        "ms-settings:bluetooth",
+                    ),
                 ]
             }
             Some(Hit::Bluetooth) => {
@@ -846,6 +964,10 @@ impl Bar {
             Some(Choice::Join(i)) => self.app.change_status(|s| s.joined(i)),
             Some(Choice::Divide(i)) => self.app.change_status(|s| s.divided(i)),
             Some(Choice::Hide(i)) => self.app.change_status(|s| s.toggled(i)),
+            Some(Choice::BatteryPercent) => {
+                let change = |s: &mut Settings| s.battery_percent = !s.battery_percent;
+                self.app.change_settings(change);
+            }
             Some(Choice::Bluetooth(on)) => self.app.bluetooth(bluetooth::Command::Turn(on)),
             None => {}
         }
@@ -881,6 +1003,13 @@ impl Bar {
                     (Some(group), Some(slot)) => (self.app.app(&group.key).name, *slot),
                     _ => return,
                 }
+            }
+            Some(Hit::Battery) => {
+                let batteries = self.app.batteries.borrow();
+                let one = |b: &Battery| format!("{}: {}", b.name, b.detail());
+                let all: Vec<_> = batteries.iter().map(one).collect();
+                let area = layout.batteries.first().copied();
+                (all.join("\n"), area.unwrap_or_default())
             }
             Some(Hit::Bluetooth) => {
                 let text = match &*self.app.bluetooth.borrow() {

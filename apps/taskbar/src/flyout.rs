@@ -5,6 +5,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
+use crate_common::battery::Battery;
 use crate_common::edit::TextField;
 use crate_common::layout::{popup_rect, scale, Rect};
 use crate_common::settings::Edge;
@@ -19,7 +20,7 @@ use crate_win::window::{self, Handler, Key, Kind, Message, OwnedWindow, Window};
 use crate_win::{bluetooth, clipboard, ethernet, flight, process, shell, wlan, Result};
 
 use crate::app::App;
-use crate::bar::{DRAG_DISTANCE, TIP_MS};
+use crate::bar::{kind_glyph, DRAG_DISTANCE, TIP_MS};
 use crate::calendars;
 use crate::planner::{self, Planner};
 use crate::worker::detached;
@@ -43,6 +44,7 @@ pub enum Content {
     Volume,
     Wifi,
     Bluetooth,
+    Battery,
     Notifications,
 }
 
@@ -320,6 +322,7 @@ impl Flyout {
                 m.dpi,
             ),
             Content::Bluetooth => bluetooth(&app.bluetooth.borrow(), m.dpi),
+            Content::Battery => batteries(&app.batteries.borrow(), m.dpi),
             Content::Notifications => notifications(&app, m.dpi),
         };
         let px = |v| scale(v, m.dpi);
@@ -953,6 +956,27 @@ fn bluetooth(state: &bluetooth::State, dpi: u32) -> Stack<Action> {
         }
     }
     s.button("Connect or add a device", false, page);
+    s
+}
+
+fn batteries(all: &[Battery], dpi: u32) -> Stack<Action> {
+    let mut s = Stack::new(dpi, 340);
+    s.heading("Batteries");
+    if all.is_empty() {
+        s.note(24, "No device reports its battery");
+    }
+    for b in all.iter().take(20) {
+        let row = Widget::Row {
+            glyph: kind_glyph(b.kind),
+            title: b.name.clone(),
+            detail: b.detail(),
+            mark: if b.is_low() { glyph::WARNING } else { "" },
+            on: false,
+        };
+        s.add(48, row, None);
+    }
+    let page = Action::OpenPage("ms-settings:bluetooth");
+    s.button("Bluetooth settings", false, page);
     s
 }
 

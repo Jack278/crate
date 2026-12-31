@@ -3,6 +3,7 @@
 use std::sync::mpsc::{channel, Sender};
 use std::time::Duration;
 
+use crate_common::battery::Battery;
 use crate_win::apps::{self, App};
 use crate_win::audio;
 use crate_win::bluetooth;
@@ -40,6 +41,7 @@ pub enum Update {
     /// Whether flight mode is on. `None` if it cannot be switched.
     Flight(Option<bool>),
     Bluetooth(bluetooth::State),
+    Batteries(Vec<Battery>),
     Toast(Toast),
     Calendars(Vec<calendars::Feed>),
 }

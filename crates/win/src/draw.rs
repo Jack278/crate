@@ -179,6 +179,12 @@ pub mod glyph {
     pub const REDO: &str = "\u{E7A6}";
     pub const NETWORK: &str = "\u{E968}";
     pub const RULES: &str = "\u{E9F5}";
+    pub const BATTERY: &str = "\u{E83F}";
+    pub const WARNING: &str = "\u{E7BA}";
+    pub const MOUSE: &str = "\u{E962}";
+    pub const KEYBOARD: &str = "\u{E92E}";
+    pub const HEADPHONES: &str = "\u{E7F6}";
+    pub const GAMEPAD: &str = "\u{E7FC}";
     pub const PERSON: &str = "\u{E77B}";
     pub const PICTURE: &str = "\u{E91B}";
     pub const PLAY: &str = "\u{E768}";

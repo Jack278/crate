@@ -1,11 +1,13 @@
-//! The group on the taskbar with the clock, sound, network, Bluetooth and
-//! tray icons: their order, which are hidden, and the dividers between them.
+//! The group on the taskbar with the clock, sound, network, Bluetooth,
+//! batteries and tray icons: their order, which are hidden, and the dividers between them.
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Part {
     /// The arrow that opens hidden tray icons, and the icons that are shown.
     /// Hiding it only hides the arrow.
     Icons,
+    /// The batteries of wireless devices.
+    Battery,
     Bluetooth,
     Network,
     Volume,
@@ -15,8 +17,9 @@ pub enum Part {
 
 impl Part {
     /// All but the divider, in the order that they start with.
-    const ALL: [Part; 5] = [
+    const ALL: [Part; 6] = [
         Part::Icons,
+        Part::Battery,
         Part::Bluetooth,
         Part::Network,
         Part::Volume,
@@ -27,6 +30,7 @@ impl Part {
     fn word(self) -> &'static str {
         match self {
             Part::Icons => "icons",
+            Part::Battery => "battery",
             Part::Bluetooth => "bluetooth",
             Part::Network => "network",
             Part::Volume => "volume",
@@ -92,6 +96,10 @@ impl Status {
         self.0.iter().flatten().copied().collect()
     }
 
+    pub fn shows(&self, part: Part) -> bool {
+        self.0.iter().flatten().any(|e| e.part == part && e.shown)
+    }
+
     /// Words with commas between them. Hidden parts have a minus in front.
     pub fn to_words(&self) -> String {
         let word = |e: &Entry| match e.shown {
@@ -104,7 +112,7 @@ impl Status {
 
     /// Skips words that it does not know.
     pub fn from_words(text: &str) -> Self {
-        let entries: Vec<Entry> = text
+        let mut entries: Vec<Entry> = text
             .split(',')
             .filter_map(|word| {
                 let word = word.trim();
@@ -115,6 +123,13 @@ impl Status {
                 Some(Entry { part, shown })
             })
             .collect();
+        // Settings from before there was a battery. At the end it would be
+        // after the clock.
+        let find = |part| entries.iter().position(|e| e.part == part);
+        if let (None, Some(at)) = (find(Part::Battery), find(Part::Bluetooth)) {
+            let part = Part::Battery;
+            entries.insert(at, Entry { part, shown: true });
+        }
         Self::of(&entries)
     }
 
@@ -169,7 +184,7 @@ impl Status {
 mod tests {
     use super::*;
 
-    const PLAIN: &str = "icons,bluetooth,network,volume,clock";
+    const PLAIN: &str = "icons,battery,bluetooth,network,volume,clock";
 
     #[test]
     fn starts_in_the_usual_order() {
@@ -179,7 +194,7 @@ mod tests {
 
     #[test]
     fn everything_survives_saving() {
-        let words = "clock,divider,-volume,network,divider,icons,-bluetooth";
+        let words = "clock,divider,-volume,network,divider,icons,-battery,-bluetooth";
         let s = Status::from_words(words);
         assert_eq!(s.to_words(), words);
     }
@@ -189,7 +204,7 @@ mod tests {
         let s = Status::from_words("volume, nonsense,volume,-clock,,-divider");
         assert_eq!(
             s.to_words(),
-            "volume,-clock,divider,icons,bluetooth,network"
+            "volume,-clock,divider,icons,battery,bluetooth,network"
         );
         let many = Status::from_words(&"divider,".repeat(50));
         assert_eq!(many.list().len(), MOST);
@@ -197,23 +212,33 @@ mod tests {
     }
 
     #[test]
+    fn older_settings_get_the_battery_next_to_bluetooth() {
+        let s = Status::from_words("icons,divider,bluetooth,network,volume,clock");
+        let words = "icons,divider,battery,bluetooth,network,volume,clock";
+        assert_eq!(s.to_words(), words);
+    }
+
+    #[test]
     fn parts_move_hide_and_come_back() {
-        let s = Status::default().moved(4, 0);
-        assert_eq!(s.to_words(), "clock,icons,bluetooth,network,volume");
-        assert_eq!(s.moved(0, 4), Status::default());
+        let s = Status::default().moved(5, 0);
+        let words = "clock,icons,battery,bluetooth,network,volume";
+        assert_eq!(s.to_words(), words);
+        assert_eq!(s.moved(0, 5), Status::default());
         assert_eq!(s.moved(9, 0), s);
-        let hidden = Status::default().toggled(3);
-        assert_eq!(hidden.to_words(), "icons,bluetooth,network,-volume,clock");
-        assert_eq!(hidden.toggled(3), Status::default());
+        let hidden = Status::default().toggled(4);
+        let words = "icons,battery,bluetooth,network,-volume,clock";
+        assert_eq!(hidden.to_words(), words);
+        assert_eq!(hidden.toggled(4), Status::default());
+        assert!(hidden.shows(Part::Clock) && !hidden.shows(Part::Volume));
     }
 
     #[test]
     fn dividers_come_and_go_and_nothing_else_does() {
-        let s = Status::default().divided(1).divided(6);
-        let words = "icons,divider,bluetooth,network,volume,clock,divider";
+        let s = Status::default().divided(1).divided(7);
+        let words = "icons,divider,battery,bluetooth,network,volume,clock,divider";
         assert_eq!(s.to_words(), words);
         assert_eq!(s.toggled(1), s);
-        assert_eq!(s.joined(6).joined(1), Status::default());
+        assert_eq!(s.joined(7).joined(1), Status::default());
         assert_eq!(s.joined(0), s);
         let full = s.divided(0);
         assert_eq!(full.divided(0), full);

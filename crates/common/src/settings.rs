@@ -168,6 +168,8 @@ pub struct Settings {
     pub bar_status_place: Place,
     /// What is in that group.
     pub bar_status: Status,
+    /// Show the batteries of wireless devices as a number too.
+    pub battery_percent: bool,
     /// The monitor whose taskbar has the tray, sound and network.
     pub bar_main: Screen,
     /// The clock and calendar below the notifications.
@@ -202,6 +204,7 @@ impl Default for Settings {
             bar_icons: Place::Start,
             bar_status_place: Place::End,
             bar_status: Status::default(),
+            battery_percent: true,
             bar_main: Screen::Main,
             calendar: true,
             start: (Place::Centre, Place::Centre),
@@ -265,6 +268,7 @@ impl Settings {
                 "bar-icons" => set(&mut s.bar_icons, Place::from_word(value)),
                 "bar-status-place" => set(&mut s.bar_status_place, Place::from_word(value)),
                 "bar-status" => s.bar_status = Status::from_words(value),
+                "battery-percent" => set(&mut s.battery_percent, on_or_off(value)),
                 "bar-main" => set(&mut s.bar_main, Screen::from_word(value)),
                 "calendar" => set(&mut s.calendar, on_or_off(value)),
                 "start-screen" => set(&mut s.start_screen, Screen::from_word(value)),
@@ -306,6 +310,7 @@ impl Settings {
             ("bar-icons", self.bar_icons.word()),
             ("bar-status-place", self.bar_status_place.word()),
             ("bar-status", &bar_status),
+            ("battery-percent", switch(self.battery_percent)),
             ("bar-main", &bar_main),
             ("calendar", switch(self.calendar)),
             ("start-across", self.start.0.word()),
@@ -352,6 +357,7 @@ mod tests {
                         bar_icons: across,
                         bar_status_place: across,
                         bar_status: Status::default().moved(4, 0).toggled(2).divided(1),
+                        battery_percent: false,
                         start: (across, Place::End),
                         start_names: false,
                         search_files: false,

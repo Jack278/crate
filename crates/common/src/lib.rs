@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod battery;
 pub mod bluetooth;
 pub mod calc;
 pub mod calendar;

@@ -7,6 +7,7 @@
 
 pub mod apps;
 pub mod audio;
+pub mod battery;
 pub mod bluetooth;
 pub mod calendars;
 pub mod clipboard;

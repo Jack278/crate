@@ -1,5 +1,6 @@
 //! Taskbar geometry. All input is in 96-DPI units and all output in pixels.
 
+use crate::battery::MOST_SHOWN;
 use crate::settings::{Edge, Place, Settings, Size};
 use crate::status::Part;
 
@@ -39,6 +40,11 @@ const SLOT: i32 = 48;
 const SLOT_MIN: i32 = 28;
 const TRAY_SLOT: i32 = 32;
 const DIVIDER_SLOT: i32 = 16;
+/// One device with its symbol and battery.
+const BATTERY_SLOT: i32 = 52;
+/// The number next to it, or below it on a bar at the side.
+const BATTERY_NUMBER: i32 = 34;
+const BATTERY_NUMBER_BELOW: i32 = 16;
 const CLOCK_WIDTH: i32 = 88;
 /// The strip at the very end of the bar that shows the desktop.
 const DESKTOP_SLOT: i32 = 12;
@@ -153,6 +159,7 @@ pub enum Hit {
     AppDivider(usize),
     Overflow,
     Tray(usize),
+    Battery,
     Bluetooth,
     Wifi,
     Volume,
@@ -179,6 +186,8 @@ pub struct BarLayout {
     /// group, it is empty if it is hidden.
     pub overflow: Rect,
     pub tray: Vec<Rect>,
+    /// One for each device whose battery is shown.
+    pub batteries: Vec<Rect>,
     /// Empty on computers without Bluetooth.
     pub bluetooth: Rect,
     pub wifi: Rect,
@@ -234,7 +243,7 @@ fn arrange(
 impl BarLayout {
     /// Lay out a bar of `width` by `height` pixels. App buttons shrink to fit;
     /// those that still do not fit are left out. `tray` is `None` on monitors
-    /// that only show apps and the clock.
+    /// that only show apps and the clock. `batteries` is the number of devices.
     pub fn new(
         (width, height): (i32, i32),
         dpi: u32,
@@ -242,6 +251,7 @@ impl BarLayout {
         buttons: &[Button],
         tray: Option<usize>,
         has_bluetooth: bool,
+        batteries: usize,
     ) -> Self {
         let vertical = settings.bar_edge.is_side();
         let length = if vertical { height } else { width };
@@ -268,6 +278,13 @@ impl BarLayout {
         let clock = if vertical { CLOCK_HEIGHT } else { CLOCK_WIDTH };
         // The arrow, if it is shown, and the icons after it.
         let arrow = |shown: bool| if shown { px(TRAY_SLOT) } else { 0 };
+        let battery = px(match (vertical, settings.battery_percent) {
+            (true, false) => TRAY_SLOT,
+            (false, false) => BATTERY_SLOT,
+            (true, true) => TRAY_SLOT + BATTERY_NUMBER_BELOW,
+            (false, true) => BATTERY_SLOT + BATTERY_NUMBER,
+        });
+        let batteries = batteries.min(MOST_SHOWN) as i32;
         let parts: Vec<(usize, Part, bool, i32)> = settings
             .bar_status
             .list()
@@ -280,6 +297,7 @@ impl BarLayout {
                     (Part::Clock, _) => px(clock),
                     (_, None) => 0,
                     (Part::Bluetooth, _) if !has_bluetooth => 0,
+                    (Part::Battery, _) => battery * batteries,
                     (Part::Divider, _) => px(DIVIDER_SLOT),
                     _ => px(TRAY_SLOT),
                 };
@@ -341,6 +359,10 @@ impl BarLayout {
                         .map(|n| slot(first + px(TRAY_SLOT) * n, px(TRAY_SLOT)))
                         .collect();
                 }
+                Part::Battery => {
+                    let one = |n| slot(at + battery * n, battery);
+                    layout.batteries = (0..batteries).map(one).collect();
+                }
                 Part::Bluetooth => layout.bluetooth = area,
                 Part::Network => layout.wifi = area,
                 Part::Volume => layout.volume = area,
@@ -395,6 +417,7 @@ impl BarLayout {
                 Button::Divider => Hit::AppDivider(i),
             })
             .or_else(|| find(&self.tray).map(Hit::Tray))
+            .or_else(|| find(&self.batteries).map(|_| Hit::Battery))
             .or_else(|| self.status.iter().find_map(divider))
     }
 
@@ -410,6 +433,7 @@ impl BarLayout {
     pub fn status_part(&self, hit: Hit) -> Option<usize> {
         let wanted = match hit {
             Hit::Overflow => Part::Icons,
+            Hit::Battery => Part::Battery,
             Hit::Bluetooth => Part::Bluetooth,
             Hit::Wifi => Part::Network,
             Hit::Volume => Part::Volume,
@@ -441,6 +465,7 @@ impl BarLayout {
                 areas.push(&mut self.overflow);
                 areas.extend(&mut self.tray);
             }
+            Part::Battery => areas.extend(&mut self.batteries),
             Part::Bluetooth => areas.push(&mut self.bluetooth),
             Part::Network => areas.push(&mut self.wifi),
             Part::Volume => areas.push(&mut self.volume),
@@ -522,7 +547,7 @@ mod tests {
     }
 
     fn plain(apps: usize, tray: Option<usize>) -> BarLayout {
-        BarLayout::new(WIDE, 96, &Settings::default(), &only(apps), tray, true)
+        BarLayout::new(WIDE, 96, &Settings::default(), &only(apps), tray, true, 2)
     }
 
     #[test]
@@ -592,11 +617,12 @@ mod tests {
                         let s = with(edge, icons);
                         let bar = bar_rect(screen(), dpi, &s);
                         let size = (bar.width(), bar.height());
-                        let l = BarLayout::new(size, dpi, &s, &only(count), Some(3), true);
+                        let l = BarLayout::new(size, dpi, &s, &only(count), Some(3), true, 2);
                         let mut all = vec![l.start];
                         all.extend(&l.apps);
                         all.push(l.overflow);
                         all.extend(&l.tray);
+                        all.extend(&l.batteries);
                         all.extend([l.bluetooth, l.wifi, l.volume, l.clock, l.desktop]);
                         for pair in all.windows(2) {
                             let (a, b) = (l.span(&pair[0]), l.span(&pair[1]));
@@ -615,7 +641,7 @@ mod tests {
     fn icons_can_sit_in_the_middle_or_at_the_end() {
         let at = |icons| {
             let s = with(Edge::Bottom, icons);
-            BarLayout::new(WIDE, 96, &s, &only(3), Some(0), false)
+            BarLayout::new(WIDE, 96, &s, &only(3), Some(0), false, 2)
         };
         assert_eq!(at(Place::Start).start.left, 0);
         let l = at(Place::Centre);
@@ -639,7 +665,7 @@ mod tests {
                         let size = (bar.width(), bar.height());
                         let mut buttons = only(count);
                         buttons.insert(count / 2, Button::Divider);
-                        let l = BarLayout::new(size, 96, &s, &buttons, Some(2), true);
+                        let l = BarLayout::new(size, 96, &s, &buttons, Some(2), true, 2);
                         let mut spans = vec![l.span(&l.start), l.span(&l.desktop)];
                         spans.extend(l.apps.iter().map(|r| l.span(r)));
                         spans.extend(l.status.iter().map(|p| l.span(&p.2)));
@@ -662,7 +688,7 @@ mod tests {
                 bar_status_place: place,
                 ..with(Edge::Bottom, place)
             };
-            let l = BarLayout::new(WIDE, 96, &s, &only(3), Some(1), true);
+            let l = BarLayout::new(WIDE, 96, &s, &only(3), Some(1), true, 2);
             assert_eq!(l.apps[2].right, l.overflow.left, "{place:?}");
             match place {
                 Place::Start => assert_eq!(l.start.left, 0),
@@ -674,19 +700,20 @@ mod tests {
             bar_status_place: Place::Start,
             ..with(Edge::Bottom, Place::Centre)
         };
-        let l = BarLayout::new(WIDE, 96, &s, &only(3), Some(1), true);
+        let l = BarLayout::new(WIDE, 96, &s, &only(3), Some(1), true, 2);
         assert_eq!(l.overflow.left, 0);
         assert!(l.start.left > l.clock.right);
     }
 
     #[test]
     fn hidden_parts_leave_no_gap_and_cannot_be_hit() {
-        let bar_status = Status::from_words("clock,-volume,divider,network,-icons,bluetooth");
+        let bar_status =
+            Status::from_words("clock,-volume,divider,network,-icons,-battery,bluetooth");
         let s = Settings {
             bar_status,
             ..Settings::default()
         };
-        let l = BarLayout::new(WIDE, 96, &s, &only(1), Some(2), true);
+        let l = BarLayout::new(WIDE, 96, &s, &only(1), Some(2), true, 2);
         assert_eq!((l.volume, l.overflow), Default::default());
         let divider = l.status[1].2;
         assert_eq!((l.clock.right, divider.right), (divider.left, l.wifi.left));
@@ -694,15 +721,38 @@ mod tests {
         // Hiding the arrow leaves the icons that are always shown.
         assert_eq!(l.tray[0].left, l.wifi.right);
         assert_eq!(l.hit(0, 0), Some(Hit::Start));
-        let other = BarLayout::new(WIDE, 96, &s, &only(1), None, true);
+        let other = BarLayout::new(WIDE, 96, &s, &only(1), None, true, 2);
         assert_eq!(other.status.len(), 1);
+    }
+
+    #[test]
+    fn batteries_take_the_room_that_their_devices_need() {
+        let width = |battery_percent, count| {
+            let s = Settings {
+                battery_percent,
+                ..Settings::default()
+            };
+            let l = BarLayout::new(WIDE, 96, &s, &only(1), Some(0), true, count);
+            assert_eq!(l.batteries.len(), count.min(MOST_SHOWN));
+            l.bluetooth.left - l.overflow.right
+        };
+        assert_eq!((width(true, 0), width(false, 0)), (0, 0));
+        assert_eq!((width(true, 2), width(false, 2)), (172, 104));
+        assert_eq!(width(false, 50), width(false, MOST_SHOWN));
+        let mut l = plain(1, Some(0));
+        let old = l.batteries.clone();
+        l.carry(l.status_part(Hit::Battery).unwrap(), 7);
+        assert!(old
+            .iter()
+            .zip(&l.batteries)
+            .all(|(a, b)| a.left + 7 == b.left));
     }
 
     #[test]
     fn parts_are_dragged_to_the_one_under_the_mouse() {
         let l = plain(1, Some(1));
         let clock = l.status_part(Hit::Clock).unwrap();
-        assert_eq!(l.status_position(l.wifi.left + 1, 5), Some(2));
+        assert_eq!(l.status_position(l.wifi.left + 1, 5), Some(3));
         assert_eq!(l.status_position(0, 5), Some(0));
         assert_eq!(l.status_position(9_999, 5), Some(clock));
         assert_eq!(l.status_part(Hit::Overflow), Some(0));
@@ -717,7 +767,7 @@ mod tests {
     #[test]
     fn dividers_between_apps_are_thin_and_no_apps() {
         let buttons = [Button::App, Button::Divider, Button::App];
-        let l = BarLayout::new(WIDE, 96, &Settings::default(), &buttons, None, true);
+        let l = BarLayout::new(WIDE, 96, &Settings::default(), &buttons, None, true, 2);
         assert_eq!((l.apps[1].width(), l.apps[2].left), (16, 48 + 48 + 16));
         assert_eq!(l.hit(l.apps[1].left, 5), Some(Hit::AppDivider(1)));
         assert_eq!(l.hit(l.apps[2].left, 5), Some(Hit::App(2)));
@@ -737,6 +787,7 @@ mod tests {
         assert_eq!(l.hit(l.apps[1].left, 10), Some(Hit::App(1)));
         assert_eq!(l.hit(l.tray[0].left, 10), Some(Hit::Tray(0)));
         assert_eq!(l.hit(l.overflow.left, 10), Some(Hit::Overflow));
+        assert_eq!(l.hit(l.batteries[1].left, 10), Some(Hit::Battery));
         assert_eq!(l.hit(l.bluetooth.left, 10), Some(Hit::Bluetooth));
         assert_eq!(l.hit(l.clock.right - 1, 10), Some(Hit::Clock));
         assert_eq!(l.hit(1919, 47), Some(Hit::Desktop));
@@ -766,6 +817,7 @@ mod tests {
             &only(3),
             None,
             true,
+            2,
         );
         assert_eq!(side.app_position(5, side.apps[1].top), 1);
     }
@@ -782,7 +834,15 @@ mod tests {
 
     #[test]
     fn a_tiny_monitor_does_not_panic() {
-        let l = BarLayout::new((50, 48), 96, &Settings::default(), &only(5), Some(5), true);
+        let l = BarLayout::new(
+            (50, 48),
+            96,
+            &Settings::default(),
+            &only(5),
+            Some(5),
+            true,
+            2,
+        );
         assert!(l.apps.is_empty());
     }
 }
