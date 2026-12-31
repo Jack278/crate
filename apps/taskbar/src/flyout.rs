@@ -32,6 +32,8 @@ const MENU_LOOK_MS: u32 = 100;
 /// How long a program may take to show the menu of its icon.
 const MENU_PATIENCE: Duration = Duration::from_millis(700);
 const GAP: i32 = 8;
+/// Between the rows of a list, so that two marked ones do not run together.
+const ROW_GAP: i32 = 4;
 /// The notifications scroll by themselves if at least this much of them fits
 /// above the calendar.
 const LIST_MIN: i32 = 140;
@@ -803,7 +805,10 @@ fn volume(state: &audio::State, dpi: u32) -> Stack<Action> {
     s.place(number, text, None);
     s.skip(44);
     s.heading("Output");
-    for d in &state.devices {
+    for (i, d) in state.devices.iter().enumerate() {
+        if i > 0 {
+            s.skip(ROW_GAP);
+        }
         s.add(
             40,
             Widget::Row {
@@ -890,7 +895,11 @@ fn wifi(
             if list.is_empty() {
                 s.note(24, "No networks found");
             }
-            for n in list.iter().take(20) {
+            for (i, n) in list.iter().take(20).enumerate() {
+                // The button below a connected one has a gap of its own.
+                if i > 0 && !list[i - 1].connected {
+                    s.skip(ROW_GAP);
+                }
                 let detail = match (n.connected, n.profile.is_some()) {
                     (true, _) => "Connected",
                     (false, true) => "Saved",
@@ -939,7 +948,10 @@ fn bluetooth(state: &bluetooth::State, dpi: u32) -> Stack<Action> {
             if devices.is_empty() {
                 s.note(24, "No devices added yet");
             }
-            for d in devices.iter().take(20) {
+            for (i, d) in devices.iter().take(20).enumerate() {
+                if i > 0 {
+                    s.skip(ROW_GAP);
+                }
                 let detail = match d.connected {
                     true => "Connected",
                     false => "Not connected",
@@ -965,7 +977,10 @@ fn batteries(all: &[Battery], dpi: u32) -> Stack<Action> {
     if all.is_empty() {
         s.note(24, "No device reports its battery");
     }
-    for b in all.iter().take(20) {
+    for (i, b) in all.iter().take(20).enumerate() {
+        if i > 0 {
+            s.skip(ROW_GAP);
+        }
         let row = Widget::Row {
             glyph: kind_glyph(b.kind),
             title: b.name.clone(),
