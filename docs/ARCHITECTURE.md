@@ -61,7 +61,7 @@ Processes signal each other with named events:
 
 Settings are lines of `name=value` in `%LOCALAPPDATA%\Crate\settings.txt`. `common::settings` reads and writes them; unknown lines and bad values are ignored. After saving, the settings window broadcasts the registered message `Crate.SettingsChanged`, and every part reads the file again and redraws.
 
-Start's pins, folders and sections are in `start-pins`, next to it. `desktop-places` has the monitor, column and row of each desktop icon, and `search-folders` the folders chosen for search.
+Start's pins, folders and sections are in `start-pins`, next to it. Dividers on the taskbar are lines in `taskbar-pins` between apps, and words in `bar-status` in the settings between the parts of the group with the clock. `desktop-places` has the monitor, column and row of each desktop icon, and `search-folders` the folders chosen for search.
 
 With chosen folders, the launcher lists the files in them itself and does not ask the index service. It reads them again after five minutes at the earliest and stops at 300,000 files.
 
@@ -121,6 +121,10 @@ The menu of a tray icon belongs to its program. Crate only passes the click on. 
 
 Windows does not say when a program shows a menu. `shell::tray_menu_is_open` asks whether the thread in front has a menu open, or whether a window of the program without a taskbar button is in front, because many programs draw their own.
 
+## The group with the clock
+
+`common::status` keeps the order of the clock, sound, network, Bluetooth and tray icons, which of them are hidden, and the dividers. `BarLayout` places this group and the block of Start and apps. If both have the same place they are next to each other, and otherwise only one in the middle gives way. Hiding the arrow leaves the tray icons that are always shown. Changing the order only redraws the bar. Its window is made again only for another edge, size or monitor.
+
 ## Bluetooth
 
 `win::bluetooth` has a thread that reads the radio and the paired devices through WinRT and sleeps until Windows reports a change. Devices with both kinds of Bluetooth are listed once. The button is only on the taskbar if the computer has Bluetooth. Windows has no documented way to connect every kind of device, so the panel opens its settings for that.
@@ -131,13 +135,23 @@ Windows does not say when a program shows a menu. `shell::tray_menu_is_open` ask
 
 Flight mode has no documented interface. `win::flight` uses the one that Windows' own settings use. If a version of Windows lacks it, the panel leaves the switch out.
 
+## Windows Spotlight
+
+Explorer changes the picture of Spotlight every day and has new ones downloaded. In shell mode it does not run, so `apps/desktop/src/spotlight.rs` does both. It is on when `BackgroundType` under `Explorer\Wallpapers` is 3 and the wallpaper is one of Spotlight's. Crate only reads these, so Explorer carries on where it was.
+
+- A thread looks every 15 minutes, and 2 minutes after a failure. Four pictures are downloaded at once and last four days. They are in the folder `spotlight` next to the settings, and `spotlight.txt` says which one is shown.
+- The feed is the one that Windows uses. It is not documented. The request is the same for everybody and says nothing about the user. If it stops working, the last picture stays.
+- While Spotlight is off, the desktop does not use the network.
+- If the wallpaper that Windows has saved changes, that one is shown.
+- The icon is no file, so Windows cannot drag it. The desktop moves it, and the Recycle Bin, by itself.
+
 ## Calendar
 
 Clicking the clock opens the notifications with a clock and a month below them. `common::ical` reads the iCalendar format, `common::calendar` does the months, `win::http` downloads and `win::calendars` keeps the list of linked calendars. Calendars are linked on the Calendar page of the settings window, which tries the address first. The taskbar has a thread that reads the list again whenever the settings change, and downloads the events.
 
 - Calendars are linked by their private iCal address, which Google and Outlook both offer. Signing in to them instead would need Crate to be registered with Google and Microsoft. The address only allows reading.
 - Whoever has the address can read the calendar. It is encrypted for the Windows user with DPAPI before it is saved in `calendars`, and is never logged. Only HTTPS is accepted.
-- Without a linked calendar, or with the calendar switched off on that page, the thread sleeps and Crate does not use the network. With one, it downloads every 15 minutes, 2 minutes after a failure, and when the panel opens with events older than 5 minutes.
+- Without a linked calendar, or with the calendar switched off on that page, the thread sleeps and the taskbar does not use the network. With one, it downloads every 15 minutes, 2 minutes after a failure, and when the panel opens with events older than 5 minutes.
 - Events are kept in memory only, so they are missing until the first download after sign-in.
 - The file comes from the internet and a panic would end the taskbar, so the parser skips what it does not understand. A test feeds it damaged files.
 

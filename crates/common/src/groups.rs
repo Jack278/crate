@@ -1,11 +1,21 @@
 //! Taskbar buttons: pinned apps, running apps and the order they appear in.
 
+/// Marks a divider among the keys. App ids never start like this.
+const DIVIDER: &str = "divider: ";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group<W> {
     /// The app's identity: its AppUserModelID or its program path.
     pub key: String,
     pub pinned: bool,
     pub windows: Vec<W>,
+}
+
+impl<W> Group<W> {
+    /// A line between two buttons, and no app.
+    pub fn is_divider(&self) -> bool {
+        self.key.starts_with(DIVIDER)
+    }
 }
 
 /// Remembers pins and the order the user has dragged buttons into.
@@ -57,6 +67,16 @@ impl Order {
                 self.pinned.remove(i);
             }
             _ => {}
+        }
+    }
+
+    /// Put a divider in front of the button at `at`. It is kept like a pin.
+    pub fn divide(&mut self, at: usize) {
+        let mut names = (1..).map(|n| format!("{DIVIDER}{n}"));
+        let free = names.find(|name| position(&self.keys, name).is_none());
+        if let Some(key) = free.filter(|_| at <= self.keys.len()) {
+            self.keys.insert(at, key.clone());
+            self.pinned.push(key);
         }
     }
 
@@ -126,6 +146,23 @@ mod tests {
             [("c", 1), ("a", 1), ("d", 1)]
         );
         o.reorder(9, 0);
+    }
+
+    #[test]
+    fn dividers_are_kept_between_apps() {
+        let mut o = Order::new(vec!["a".into(), "b".into()]);
+        o.divide(1);
+        o.divide(0);
+        o.divide(99);
+        let saved = o.pins();
+        assert_eq!(saved, ["divider: 2", "a", "divider: 1", "b"]);
+        let mut o = Order::new(saved);
+        let lines: Vec<bool> = o.group(&w(&[])).iter().map(Group::is_divider).collect();
+        assert_eq!(lines, [true, false, true, false]);
+        o.reorder(0, 3);
+        o.set_pinned("divider: 1", false);
+        assert_eq!(names(&o.group(&w(&[]))).len(), 3);
+        assert_eq!(o.pins(), ["a", "b", "divider: 2"]);
     }
 
     #[test]

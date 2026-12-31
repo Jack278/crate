@@ -13,6 +13,7 @@ use crate_common::names::*;
 use crate_common::notify::Notifications;
 use crate_common::placement::Placements;
 use crate_common::settings::Settings;
+use crate_common::status::Status;
 use crate_common::store::Store;
 use crate_common::tray::{self, Area, Click, Command, IconKey, Part, TrayModel, TrayOrder};
 use crate_common::windows_list::merge_order;
@@ -306,10 +307,28 @@ impl App {
 
     /// Crate Settings saved something.
     fn reload_settings(&self) {
-        self.settings.set(session::settings());
-        self.calendar(calendars::Command::Reload(self.settings.get().calendar));
+        let new = session::settings();
+        let old = self.settings.replace(new);
+        self.calendar(calendars::Command::Reload(new.calendar));
         self.reload_theme();
-        self.schedule_rebuild();
+        // New windows flicker, so only make them if they go somewhere else.
+        let place = |s: &Settings| (s.bar_edge, s.bar_size, s.bar_main);
+        if place(&old) == place(&new) {
+            self.redraw();
+        } else {
+            self.schedule_rebuild();
+        }
+    }
+
+    /// Change what is in the group with the clock, and remember it.
+    pub fn change_status(&self, change: impl Fn(Status) -> Status) {
+        let mut settings = session::settings();
+        settings.bar_status = change(settings.bar_status);
+        self.settings.set(settings);
+        if let Err(e) = session::save_settings(&settings) {
+            self.log(&format!("could not save settings: {e}"));
+        }
+        self.redraw();
     }
 
     fn reload_theme(&self) {
@@ -562,6 +581,13 @@ impl App {
         self.regroup();
     }
 
+    /// Put a divider in front of an app button.
+    pub fn divide(&self, at: usize) {
+        self.order.borrow_mut().divide(at);
+        self.save_pins();
+        self.regroup();
+    }
+
     fn save_pins(&self) {
         if let Err(e) = self.pin_store.save(&self.order.borrow().pins()) {
             self.log(&format!("could not save pins: {e}"));
@@ -617,7 +643,8 @@ impl App {
         let layout = crate::bar::layout_of(self, &bar.window, &bar.monitor);
         let area = slot
             .and_then(|i| layout.tray.get(i).copied())
-            .unwrap_or(layout.overflow);
+            .or(Some(layout.overflow))
+            .filter(|area| *area != Rect::default())?;
         let (x, y) = match part {
             Part::TopLeft => bar.window.to_screen(area.left, area.top),
             Part::Size => (area.width(), area.height()),

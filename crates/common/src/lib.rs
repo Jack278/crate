@@ -29,6 +29,7 @@ pub mod settings;
 pub mod settings_pages;
 pub mod spotlight;
 pub mod startup;
+pub mod status;
 pub mod store;
 pub mod supervisor;
 pub mod tiles;

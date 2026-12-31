@@ -56,9 +56,9 @@ Measure your own computer with `.\scripts\compare.ps1`, after a release build. I
 | Part | Highlights |
 | --- | --- |
 | Files | Tabs you can drag between windows, two panes, folder sizes, colour tags, previews with <kbd>Space</kbd> that play sound and video, bulk rename with a live preview, rules that sort a folder, ZIP files, network computers and shares, undo |
-| Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, Ethernet, flight mode, Bluetooth, notifications, a clock and calendar that can show your Google and Outlook events, any screen edge, every monitor, and a choice of which one is the main one |
+| Taskbar | Live previews, pins, reordering, tray icons, volume, Wi-Fi, Ethernet, flight mode, Bluetooth, notifications, a clock and calendar that can show your Google and Outlook events, any screen edge, every monitor, and a choice of which one is the main one. The clock, sound, network, Bluetooth and hidden icons can be moved, divided and hidden |
 | Start and search | Apps, open windows, files, folders, settings, sums and units, with pins, folders and named sections that scroll. You can choose which folders are searched |
-| Desktop | Wallpaper, icons of any size on every monitor, sorting, rename, drag and drop. Icons, their names and the Recycle Bin can be hidden |
+| Desktop | Wallpaper, a new Windows Spotlight picture every day and an icon to choose between four, icons of any size on every monitor, sorting, rename, drag and drop. Icons, their names and the Recycle Bin can be hidden |
 | Settings | One window for the look, desktop, taskbar, calendar, Start, search and files, with a home page that opens every part of Windows settings. Changes apply at once |
 
 If Crate keeps crashing, it hands your session back to Explorer by itself.
@@ -157,6 +157,8 @@ In Start, type to search. The first character can narrow it down:
 | <kbd>F2</kbd> | Rename a folder or a section |
 
 Right-click a pinned app and choose **New section from here** to divide the pins.
+
+On the taskbar, drag the clock, sound, network, Bluetooth or the arrow to change their order. Right-click one of them, or an app, and choose **Add divider before**. Hidden ones come back under **Crate settings > Taskbar > Taskbar items**.
 
 ## Known limits
 

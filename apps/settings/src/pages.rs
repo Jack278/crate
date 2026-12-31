@@ -4,6 +4,7 @@ use crate_common::edit::TextField;
 use crate_common::files::views::View;
 use crate_common::settings::{Accent, Edge, Files, Look, Opening, Place, Screen, Settings, Size};
 use crate_common::settings_pages::SECTIONS;
+use crate_common::status::{Part, Status};
 use crate_ui::{Element, Stack, Widget};
 use crate_win::draw::{glyph, Font};
 use crate_win::theme::{accent, calendar_colour, Theme};
@@ -22,6 +23,8 @@ pub enum Page {
     Appearance,
     Desktop,
     Taskbar,
+    /// Belongs to the page above, which leads here.
+    TaskbarItems,
     Calendar,
     Start,
     Search,
@@ -85,6 +88,7 @@ impl Page {
             "appearance" => Page::Appearance,
             "desktop" => Page::Desktop,
             "taskbar" => Page::Taskbar,
+            "taskbar-items" => Page::TaskbarItems,
             "calendar" => Page::Calendar,
             "start" => Page::Start,
             "search" => Page::Search,
@@ -101,6 +105,7 @@ impl Page {
             Page::Appearance => "Appearance",
             Page::Desktop => "Desktop",
             Page::Taskbar => "Taskbar",
+            Page::TaskbarItems => "Taskbar items",
             Page::Calendar => "Calendar",
             Page::Start => "Start",
             Page::Search => "Search",
@@ -115,7 +120,7 @@ impl Page {
             Page::Home => glyph::HOME,
             Page::Appearance => glyph::COLOUR,
             Page::Desktop => glyph::SCREEN,
-            Page::Taskbar => glyph::TASKBAR,
+            Page::Taskbar | Page::TaskbarItems => glyph::TASKBAR,
             Page::Calendar => glyph::CALENDAR,
             Page::Start => glyph::START,
             Page::Search => glyph::SEARCH,
@@ -170,6 +175,7 @@ pub fn build(
         Page::Appearance => appearance(&mut b, s, theme),
         Page::Desktop => desktop(&mut b, s),
         Page::Taskbar => taskbar(&mut b, s, &around.monitors),
+        Page::TaskbarItems => taskbar_items(&mut b, s),
         Page::Calendar => calendar(&mut b, s, around, theme),
         Page::Start => start(&mut b, s, &around.monitors, theme),
         Page::Search => search(&mut b, s, &around.folders),
@@ -199,7 +205,7 @@ impl Builder {
                 title: p.title().into(),
                 detail: String::new(),
                 mark: "",
-                on: p == page,
+                on: p == page || (p, page) == (Page::Taskbar, Page::TaskbarItems),
             };
             let y = 80 + 44 * i as i32;
             self.place((14, y, SIDE - 28, 40), row, Some(Action::Go(p)));
@@ -441,11 +447,7 @@ fn taskbar(b: &mut Builder, s: &Settings, monitors: &[u16]) {
         };
         (text, s.bar_icons == icons, settings)
     };
-    let (first, last) = if s.bar_edge.is_side() {
-        ("Top", "Bottom")
-    } else {
-        ("Left", "Right")
-    };
+    let (first, last) = ends(s);
     b.choices(
         "Icons",
         "Where the Start button and your apps sit on the taskbar",
@@ -475,6 +477,101 @@ fn taskbar(b: &mut Builder, s: &Settings, monitors: &[u16]) {
         s.bar_main,
         |bar_main| Settings { bar_main, ..*s },
     );
+    b.link(
+        glyph::SORT,
+        "Taskbar items",
+        "Move or hide the clock, sound, network and others, and add dividers",
+        Action::Go(Page::TaskbarItems),
+    );
+}
+
+fn taskbar_items(b: &mut Builder, s: &Settings) {
+    let right = SIDE + EDGE + card_width();
+    let button = |text: &str| Widget::Button {
+        text: text.into(),
+        strong: false,
+    };
+    let back = Some(Action::Go(Page::Taskbar));
+    b.place((right - 84, 28, 84, 32), button("Back"), back);
+
+    let place = |text, bar_status_place| {
+        let settings = Settings {
+            bar_status_place,
+            ..*s
+        };
+        (text, s.bar_status_place == bar_status_place, settings)
+    };
+    let (first, last) = ends(s);
+    b.choices(
+        "Position",
+        "They stay together, and join your apps if both have the same position",
+        &[
+            place(first, Place::Start),
+            place("Centre", Place::Centre),
+            place(last, Place::End),
+        ],
+    );
+
+    const LINE: i32 = 38;
+    let entries = s.bar_status.list();
+    let count = entries.len();
+    let change = |bar_status: Status| Some(Action::Use(Settings { bar_status, ..*s }));
+    let title_at = b.y;
+    let top = b.card(
+        60 + LINE * count as i32 + 8,
+        "Order",
+        "You can also drag them on the taskbar",
+    );
+    if s.bar_status.can_divide() {
+        let at = (right - INSIDE - 112, title_at + 14, 112, 32);
+        // In front of the last one, where it can be seen to divide something.
+        let divided = s.bar_status.divided(count.saturating_sub(1));
+        b.place(at, button("Add divider"), change(divided));
+    }
+    let left = SIDE + EDGE + INSIDE;
+    for (i, entry) in entries.iter().enumerate() {
+        let y = top + LINE * i as i32;
+        let (symbol, name) = match entry.part {
+            Part::Icons => (glyph::UP, "Hidden icons arrow"),
+            Part::Bluetooth => (glyph::BLUETOOTH, "Bluetooth"),
+            Part::Network => (glyph::WIFI, "Wi-Fi and Ethernet"),
+            Part::Volume => (glyph::VOLUME, "Volume"),
+            Part::Clock => (glyph::CLOCK, "Time and date"),
+            Part::Divider => (glyph::MORE, "Divider"),
+        };
+        b.place((left, y, 32, 32), Widget::Symbol(symbol), None);
+        b.words((left + 42, y, 240, 32), name, Font::Normal, !entry.shown);
+        let end = right - INSIDE;
+        if i > 0 {
+            let at = (end - 136, y, 32, 32);
+            let up = change(s.bar_status.moved(i, i - 1));
+            b.place(at, Widget::Symbol(glyph::UP), up);
+        }
+        if i + 1 < count {
+            let at = (end - 100, y, 32, 32);
+            let down = change(s.bar_status.moved(i, i + 1));
+            b.place(at, Widget::Symbol(glyph::DOWN), down);
+        }
+        if entry.part == Part::Divider {
+            let at = (end - 38, y, 32, 32);
+            let remove = change(s.bar_status.joined(i));
+            b.place(at, Widget::Symbol(glyph::CLOSE), remove);
+        } else {
+            let at = (end - 44, y + 4, 44, 24);
+            let toggle = change(s.bar_status.toggled(i));
+            b.place(at, Widget::Switch(entry.shown), toggle);
+        }
+    }
+    let note = "To divide your apps, right-click one on the taskbar";
+    b.text(b.y - 2, 18, note, Font::Small, true);
+}
+
+/// What the two ends of the taskbar are called.
+fn ends(s: &Settings) -> (&'static str, &'static str) {
+    match s.bar_edge.is_side() {
+        true => ("Top", "Bottom"),
+        false => ("Left", "Right"),
+    }
 }
 
 fn calendar(b: &mut Builder, s: &Settings, around: &Around, theme: &Theme) {
@@ -590,7 +687,7 @@ fn link_calendar(b: &mut Builder, linking: &Linking) {
     let half = (room - 8) / 2;
     let cancel = Some(Action::StopLinking);
     b.place((left, y + 116, half, 34), button("Cancel", false), cancel);
-    let link = Some(Action::Link).filter(|_| !linking.busy);
+    let link = (!linking.busy).then_some(Action::Link);
     let at = (left + half + 8, y + 116, half, 34);
     b.place(at, button("Link calendar", true), link);
 }
@@ -975,9 +1072,11 @@ mod tests {
     fn everything_fits_and_no_two_controls_overlap() {
         for &bar_edge in Edge::ALL {
             for dpi in [96, 120, 144, 192] {
-                for page in Page::ALL {
+                for page in Page::ALL.into_iter().chain([Page::TaskbarItems]) {
                     let s = Settings {
                         bar_edge,
+                        // As many lines as there can be.
+                        bar_status: Status::default().divided(1).divided(3).divided(5),
                         look: Look::Dark,
                         ..Settings::default()
                     };
@@ -1053,6 +1152,34 @@ mod tests {
         assert_eq!(spots.len(), 9);
         assert_eq!((spots[0].1, spots[8].1), ("Top left", "Bottom right"));
         assert_eq!(spots.iter().filter(|s| s.0).count(), 1);
+    }
+
+    #[test]
+    fn taskbar_items_can_be_moved_hidden_and_divided() {
+        let changes = |bar_status: Status| -> Vec<Status> {
+            let s = Settings {
+                bar_status,
+                ..Settings::default()
+            };
+            let all = build(Page::TaskbarItems, &s, &full(), &Theme::of(&s), 96);
+            assert!(all.iter().all(|e| e.area.bottom <= HEIGHT));
+            let uses = all.into_iter().filter_map(|e| match e.action {
+                Some(Action::Use(to)) if to.bar_status != bar_status => Some(to.bar_status),
+                _ => None,
+            });
+            uses.collect()
+        };
+        let plain = Status::default();
+        // One to divide, a switch for each, and arrows but for the two ends.
+        assert_eq!(changes(plain).len(), 1 + 5 + 8);
+        assert!(changes(plain).contains(&plain.toggled(3)));
+        assert!(changes(plain).contains(&plain.moved(4, 3)));
+        let divided = plain.divided(1);
+        assert!(changes(divided).contains(&plain));
+        // Moving a divider past another one changes nothing.
+        let full = plain.divided(0).divided(2).divided(5);
+        assert!(!full.can_divide());
+        assert_eq!(changes(full).len(), 8 + 14);
     }
 
     #[test]

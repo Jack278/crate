@@ -2,6 +2,7 @@
 //! that a missing, unknown or damaged line only loses that one choice.
 
 use crate::files::views::View;
+use crate::status::Status;
 
 macro_rules! choice {
     ($(#[$note:meta])* $name:ident { $first:ident = $first_text:literal, $($item:ident = $text:literal),+ $(,)? }) => {
@@ -162,6 +163,11 @@ pub struct Settings {
     pub bar_size: Size,
     /// Where Start and the app buttons sit along the bar.
     pub bar_icons: Place,
+    /// Where the group with the clock and the tray sits along the bar. It is
+    /// next to the apps if both have the same place.
+    pub bar_status_place: Place,
+    /// What is in that group.
+    pub bar_status: Status,
     /// The monitor whose taskbar has the tray, sound and network.
     pub bar_main: Screen,
     /// The clock and calendar below the notifications.
@@ -194,6 +200,8 @@ impl Default for Settings {
             bar_edge: Edge::Bottom,
             bar_size: Size::Normal,
             bar_icons: Place::Start,
+            bar_status_place: Place::End,
+            bar_status: Status::default(),
             bar_main: Screen::Main,
             calendar: true,
             start: (Place::Centre, Place::Centre),
@@ -255,6 +263,8 @@ impl Settings {
                 "bar-edge" => set(&mut s.bar_edge, Edge::from_word(value)),
                 "bar-size" => set(&mut s.bar_size, Size::from_word(value)),
                 "bar-icons" => set(&mut s.bar_icons, Place::from_word(value)),
+                "bar-status-place" => set(&mut s.bar_status_place, Place::from_word(value)),
+                "bar-status" => s.bar_status = Status::from_words(value),
                 "bar-main" => set(&mut s.bar_main, Screen::from_word(value)),
                 "calendar" => set(&mut s.calendar, on_or_off(value)),
                 "start-screen" => set(&mut s.start_screen, Screen::from_word(value)),
@@ -287,12 +297,15 @@ impl Settings {
     pub fn to_lines(&self) -> Vec<String> {
         let (bar_main, start_screen) = (self.bar_main.word(), self.start_screen.word());
         let desktop_icon = self.desktop_icon.to_string();
+        let bar_status = self.bar_status.to_words();
         [
             ("look", self.look.word()),
             ("accent", self.accent.word()),
             ("bar-edge", self.bar_edge.word()),
             ("bar-size", self.bar_size.word()),
             ("bar-icons", self.bar_icons.word()),
+            ("bar-status-place", self.bar_status_place.word()),
+            ("bar-status", &bar_status),
             ("bar-main", &bar_main),
             ("calendar", switch(self.calendar)),
             ("start-across", self.start.0.word()),
@@ -337,6 +350,8 @@ mod tests {
                         bar_edge,
                         bar_size: Size::Large,
                         bar_icons: across,
+                        bar_status_place: across,
+                        bar_status: Status::default().moved(4, 0).toggled(2).divided(1),
                         start: (across, Place::End),
                         start_names: false,
                         search_files: false,

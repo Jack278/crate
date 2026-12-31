@@ -1,6 +1,7 @@
 //! Taskbar geometry. All input is in 96-DPI units and all output in pixels.
 
 use crate::settings::{Edge, Place, Settings, Size};
+use crate::status::Part;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Rect {
@@ -37,6 +38,7 @@ impl Rect {
 const SLOT: i32 = 48;
 const SLOT_MIN: i32 = 28;
 const TRAY_SLOT: i32 = 32;
+const DIVIDER_SLOT: i32 = 16;
 const CLOCK_WIDTH: i32 = 88;
 /// The strip at the very end of the bar that shows the desktop.
 const DESKTOP_SLOT: i32 = 12;
@@ -147,20 +149,34 @@ pub fn placed(area: Rect, (width, height): (i32, i32), at: (Place, Place), gap: 
 pub enum Hit {
     Start,
     App(usize),
+    /// A divider among the apps, by its place in the same list.
+    AppDivider(usize),
     Overflow,
     Tray(usize),
     Bluetooth,
     Wifi,
     Volume,
     Clock,
+    /// A divider in the group with the clock, by its place in the settings.
+    Divider(usize),
     Desktop,
+}
+
+/// What can be between Start and the end of the apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Button {
+    App,
+    Divider,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BarLayout {
     pub start: Rect,
+    /// Apps and the dividers between them.
     pub apps: Vec<Rect>,
-    /// The arrow that opens hidden tray icons.
+    buttons: Vec<Button>,
+    /// The arrow that opens hidden tray icons. Like everything else in that
+    /// group, it is empty if it is hidden.
     pub overflow: Rect,
     pub tray: Vec<Rect>,
     /// Empty on computers without Bluetooth.
@@ -168,11 +184,51 @@ pub struct BarLayout {
     pub wifi: Rect,
     pub volume: Rect,
     pub clock: Rect,
+    /// The parts of the group with the clock that take up space, by their
+    /// place in the settings.
+    pub status: Vec<(usize, Part, Rect)>,
     /// Shows the desktop. It touches the end of the screen, so that the mouse
     /// cannot miss it.
     pub desktop: Rect,
     /// The bar runs from top to bottom.
     pub vertical: bool,
+}
+
+/// Where two blocks start in the space from 0 to `room`. `length` is that of
+/// the whole bar, whose middle is meant by the centre. Blocks with the same
+/// place are next to each other, the first one in front.
+fn arrange(
+    (first, first_place): (i32, Place),
+    (second, second_place): (i32, Place),
+    room: i32,
+    length: i32,
+) -> (i32, i32) {
+    let put = |size: i32, place| match place {
+        Place::Start => 0,
+        Place::Centre => ((length - size) / 2).min(room - size).max(0),
+        Place::End => room - size,
+    };
+    if first_place == second_place {
+        let from = put(first + second, first_place);
+        return (from, from + first);
+    }
+    let (mut a, mut b) = (put(first, first_place), put(second, second_place));
+    let rank = |place| match place {
+        Place::Start => 0,
+        Place::Centre => 1,
+        Place::End => 2,
+    };
+    // Only a block in the middle gives way.
+    let (left, right) = match rank(first_place) < rank(second_place) {
+        true => ((&mut a, first, first_place), (&mut b, second, second_place)),
+        false => ((&mut b, second, second_place), (&mut a, first, first_place)),
+    };
+    if left.2 == Place::Centre {
+        *left.0 = (*left.0).min(*right.0 - left.1);
+    } else if right.2 == Place::Centre {
+        *right.0 = (*right.0).max(*left.0 + left.1);
+    }
+    (a, b)
 }
 
 impl BarLayout {
@@ -183,12 +239,13 @@ impl BarLayout {
         (width, height): (i32, i32),
         dpi: u32,
         settings: &Settings,
-        apps: usize,
+        buttons: &[Button],
         tray: Option<usize>,
         has_bluetooth: bool,
     ) -> Self {
         let vertical = settings.bar_edge.is_side();
         let length = if vertical { height } else { width };
+        let px = |v| scale(v, dpi);
         let slot = |from: i32, by: i32| {
             if vertical {
                 Rect {
@@ -206,57 +263,94 @@ impl BarLayout {
                 }
             }
         };
-        let mut end = length;
-        let mut take = |by: i32| {
-            end -= scale(by, dpi);
-            slot(end, scale(by, dpi))
-        };
-        let desktop = take(DESKTOP_SLOT);
-        let clock = take(if vertical { CLOCK_HEIGHT } else { CLOCK_WIDTH });
-        let (mut wifi, mut volume, mut overflow) = Default::default();
-        let mut bluetooth = Rect::default();
-        let mut icons = Vec::new();
-        if let Some(count) = tray {
-            volume = take(TRAY_SLOT);
-            wifi = take(TRAY_SLOT);
-            if has_bluetooth {
-                bluetooth = take(TRAY_SLOT);
-            }
-            icons = (0..count).map(|_| take(TRAY_SLOT)).collect();
-            icons.reverse();
-            overflow = take(TRAY_SLOT);
-        }
+        let room = length - px(DESKTOP_SLOT);
 
-        let button = scale(SLOT, dpi);
-        let room = (end - button).max(0);
-        let shown = apps.min((room / scale(SLOT_MIN, dpi)) as usize);
-        let each = match shown {
-            0 => 0,
-            n => (room / n as i32).min(button),
-        };
+        let clock = if vertical { CLOCK_HEIGHT } else { CLOCK_WIDTH };
+        // The arrow, if it is shown, and the icons after it.
+        let arrow = |shown: bool| if shown { px(TRAY_SLOT) } else { 0 };
+        let parts: Vec<(usize, Part, bool, i32)> = settings
+            .bar_status
+            .list()
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let size = match (e.part, tray) {
+                    (Part::Icons, Some(count)) => arrow(e.shown) + px(TRAY_SLOT) * count as i32,
+                    _ if !e.shown => 0,
+                    (Part::Clock, _) => px(clock),
+                    (_, None) => 0,
+                    (Part::Bluetooth, _) if !has_bluetooth => 0,
+                    (Part::Divider, _) => px(DIVIDER_SLOT),
+                    _ => px(TRAY_SLOT),
+                };
+                (i, e.part, e.shown, size)
+            })
+            .filter(|p| p.3 > 0)
+            .collect();
+        let status_size: i32 = parts.iter().map(|p| p.3).sum();
+
+        let button = px(SLOT);
+        let free = (room - status_size - button).max(0);
+        let dividers = buttons.iter().filter(|b| **b == Button::Divider).count() as i32;
+        let apps = buttons.len() as i32 - dividers;
+        let each = ((free - dividers * px(DIVIDER_SLOT)) / apps.max(1)).clamp(px(SLOT_MIN), button);
+        // Where each button ends, counted from the first one.
+        let mut used = 0;
+        let ends: Vec<i32> = buttons
+            .iter()
+            .map_while(|b| {
+                used += match b {
+                    Button::App => each,
+                    Button::Divider => px(DIVIDER_SLOT),
+                };
+                (used <= free).then_some(used)
+            })
+            .collect();
         // Start and the apps move as one block.
-        let block = button + each * shown as i32;
-        let from = match settings.bar_icons {
-            Place::Start => 0,
-            // The middle of the screen, unless the tray is in the way.
-            Place::Centre => ((length - block) / 2).min(end - block),
-            Place::End => end - block,
-        }
-        .max(0);
-        Self {
-            apps: (0..shown)
-                .map(|i| slot(from + button + each * i as i32, each))
-                .collect(),
+        let block = button + ends.last().copied().unwrap_or(0);
+        let (from, mut at) = arrange(
+            (block, settings.bar_icons),
+            (status_size, settings.bar_status_place),
+            room,
+            length,
+        );
+        let from = from.max(0);
+
+        let mut layout = Self {
             start: slot(from, button),
-            overflow,
-            tray: icons,
-            bluetooth,
-            wifi,
-            volume,
-            clock,
-            desktop,
+            buttons: buttons[..ends.len()].to_vec(),
+            desktop: slot(room, px(DESKTOP_SLOT)),
             vertical,
+            ..Self::default()
+        };
+        let mut begin = 0;
+        for end in ends {
+            let area = slot(from + button + begin, end - begin);
+            layout.apps.push(area);
+            begin = end;
         }
+        for (i, part, shown, size) in parts {
+            let area = slot(at, size);
+            match part {
+                Part::Icons => {
+                    if shown {
+                        layout.overflow = slot(at, arrow(true));
+                    }
+                    let first = at + arrow(shown);
+                    layout.tray = (0..tray.unwrap_or(0) as i32)
+                        .map(|n| slot(first + px(TRAY_SLOT) * n, px(TRAY_SLOT)))
+                        .collect();
+                }
+                Part::Bluetooth => layout.bluetooth = area,
+                Part::Network => layout.wifi = area,
+                Part::Volume => layout.volume = area,
+                Part::Clock => layout.clock = area,
+                Part::Divider => {}
+            }
+            layout.status.push((i, part, area));
+            at += size;
+        }
+        layout
     }
 
     /// How far along the bar a point is.
@@ -292,9 +386,16 @@ impl BarLayout {
             }
         }
         let find = |list: &[Rect]| list.iter().position(|r| r.contains(x, y));
+        let divider = |(i, part, area): &(usize, Part, Rect)| {
+            (*part == Part::Divider && area.contains(x, y)).then_some(Hit::Divider(*i))
+        };
         find(&self.apps)
-            .map(Hit::App)
+            .map(|i| match self.buttons[i] {
+                Button::App => Hit::App(i),
+                Button::Divider => Hit::AppDivider(i),
+            })
             .or_else(|| find(&self.tray).map(Hit::Tray))
+            .or_else(|| self.status.iter().find_map(divider))
     }
 
     /// Where an app button dragged to this point belongs: the button under it.
@@ -302,6 +403,59 @@ impl BarLayout {
         let at = self.along(x, y);
         let before = self.apps.iter().filter(|r| self.span(r).1 <= at).count();
         before.min(self.apps.len().saturating_sub(1))
+    }
+
+    /// The place in the settings of what a button belongs to, if that can be
+    /// moved within the group with the clock.
+    pub fn status_part(&self, hit: Hit) -> Option<usize> {
+        let wanted = match hit {
+            Hit::Overflow => Part::Icons,
+            Hit::Bluetooth => Part::Bluetooth,
+            Hit::Wifi => Part::Network,
+            Hit::Volume => Part::Volume,
+            Hit::Clock => Part::Clock,
+            Hit::Divider(i) => return Some(i),
+            _ => return None,
+        };
+        let found = self.status.iter().find(|(_, part, _)| *part == wanted);
+        found.map(|(i, _, _)| *i)
+    }
+
+    /// Where a part dragged to this point belongs in the settings: the place of
+    /// the part under it.
+    pub fn status_position(&self, x: i32, y: i32) -> Option<usize> {
+        let at = self.along(x, y);
+        let over = self.status.iter().find(|(_, _, r)| at < self.span(r).1);
+        over.or(self.status.last()).map(|(i, _, _)| *i)
+    }
+
+    /// Lift the part with this place in the settings, and carry it along.
+    pub fn carry(&mut self, part: usize, by: i32) {
+        let Some(at) = self.status.iter().position(|(i, _, _)| *i == part) else {
+            return;
+        };
+        let (_, kind, area) = &mut self.status[at];
+        let mut areas = vec![area];
+        match kind {
+            Part::Icons => {
+                areas.push(&mut self.overflow);
+                areas.extend(&mut self.tray);
+            }
+            Part::Bluetooth => areas.push(&mut self.bluetooth),
+            Part::Network => areas.push(&mut self.wifi),
+            Part::Volume => areas.push(&mut self.volume),
+            Part::Clock => areas.push(&mut self.clock),
+            Part::Divider => {}
+        }
+        for area in areas.into_iter().filter(|a| **a != Rect::default()) {
+            if self.vertical {
+                area.top += by;
+                area.bottom += by;
+            } else {
+                area.left += by;
+                area.right += by;
+            }
+        }
     }
 
     /// Which tray icon something dropped here goes in front of. The number of
@@ -317,23 +471,23 @@ impl BarLayout {
 
     /// A line `thick` pixels wide in the gap in front of a tray icon.
     pub fn tray_gap(&self, before: usize, thick: i32) -> Rect {
-        let after = match self.bluetooth == Rect::default() {
-            true => &self.wifi,
-            false => &self.bluetooth,
+        let at = match (self.tray.get(before), self.tray.last()) {
+            (Some(icon), _) => self.span(icon).0,
+            (None, Some(last)) => self.span(last).1,
+            (None, None) => self.span(&self.overflow).1,
         };
-        let at = self.span(self.tray.get(before).unwrap_or(after)).0;
         let from = at - thick / 2;
         if self.vertical {
             Rect {
                 top: from,
                 bottom: from + thick,
-                ..self.wifi
+                ..self.start
             }
         } else {
             Rect {
                 left: from,
                 right: from + thick,
-                ..self.wifi
+                ..self.start
             }
         }
     }
@@ -342,6 +496,7 @@ impl BarLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::status::Status;
 
     const WIDE: (i32, i32) = (1920, 48);
 
@@ -362,8 +517,12 @@ mod tests {
         }
     }
 
+    fn only(apps: usize) -> Vec<Button> {
+        vec![Button::App; apps]
+    }
+
     fn plain(apps: usize, tray: Option<usize>) -> BarLayout {
-        BarLayout::new(WIDE, 96, &Settings::default(), apps, tray, true)
+        BarLayout::new(WIDE, 96, &Settings::default(), &only(apps), tray, true)
     }
 
     #[test]
@@ -433,7 +592,7 @@ mod tests {
                         let s = with(edge, icons);
                         let bar = bar_rect(screen(), dpi, &s);
                         let size = (bar.width(), bar.height());
-                        let l = BarLayout::new(size, dpi, &s, count, Some(3), true);
+                        let l = BarLayout::new(size, dpi, &s, &only(count), Some(3), true);
                         let mut all = vec![l.start];
                         all.extend(&l.apps);
                         all.push(l.overflow);
@@ -456,13 +615,112 @@ mod tests {
     fn icons_can_sit_in_the_middle_or_at_the_end() {
         let at = |icons| {
             let s = with(Edge::Bottom, icons);
-            BarLayout::new(WIDE, 96, &s, 3, Some(0), false)
+            BarLayout::new(WIDE, 96, &s, &only(3), Some(0), false)
         };
         assert_eq!(at(Place::Start).start.left, 0);
         let l = at(Place::Centre);
         assert_eq!(l.start.left, 1920 - l.apps[2].right);
         let l = at(Place::End);
         assert_eq!(l.apps[2].right, l.overflow.left);
+    }
+
+    #[test]
+    fn both_blocks_fit_at_any_pair_of_places() {
+        for &edge in Edge::ALL {
+            for &icons in Place::ALL {
+                for &status in Place::ALL {
+                    for count in [0, 1, 5, 20, 80] {
+                        let s = Settings {
+                            bar_status_place: status,
+                            bar_status: Status::default().divided(2),
+                            ..with(edge, icons)
+                        };
+                        let bar = bar_rect(screen(), 96, &s);
+                        let size = (bar.width(), bar.height());
+                        let mut buttons = only(count);
+                        buttons.insert(count / 2, Button::Divider);
+                        let l = BarLayout::new(size, 96, &s, &buttons, Some(2), true);
+                        let mut spans = vec![l.span(&l.start), l.span(&l.desktop)];
+                        spans.extend(l.apps.iter().map(|r| l.span(r)));
+                        spans.extend(l.status.iter().map(|p| l.span(&p.2)));
+                        spans.sort_unstable();
+                        assert!(spans[0].0 >= 0);
+                        for pair in spans.windows(2) {
+                            let place = (edge, icons, status, count);
+                            assert!(pair[0].1 <= pair[1].0, "{place:?}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_clock_group_joins_the_apps_at_the_same_place() {
+        for &place in Place::ALL {
+            let s = Settings {
+                bar_status_place: place,
+                ..with(Edge::Bottom, place)
+            };
+            let l = BarLayout::new(WIDE, 96, &s, &only(3), Some(1), true);
+            assert_eq!(l.apps[2].right, l.overflow.left, "{place:?}");
+            match place {
+                Place::Start => assert_eq!(l.start.left, 0),
+                Place::Centre => assert_eq!(l.start.left, 1920 - l.clock.right),
+                Place::End => assert_eq!(l.clock.right, l.desktop.left),
+            }
+        }
+        let s = Settings {
+            bar_status_place: Place::Start,
+            ..with(Edge::Bottom, Place::Centre)
+        };
+        let l = BarLayout::new(WIDE, 96, &s, &only(3), Some(1), true);
+        assert_eq!(l.overflow.left, 0);
+        assert!(l.start.left > l.clock.right);
+    }
+
+    #[test]
+    fn hidden_parts_leave_no_gap_and_cannot_be_hit() {
+        let bar_status = Status::from_words("clock,-volume,divider,network,-icons,bluetooth");
+        let s = Settings {
+            bar_status,
+            ..Settings::default()
+        };
+        let l = BarLayout::new(WIDE, 96, &s, &only(1), Some(2), true);
+        assert_eq!((l.volume, l.overflow), Default::default());
+        let divider = l.status[1].2;
+        assert_eq!((l.clock.right, divider.right), (divider.left, l.wifi.left));
+        assert_eq!(l.hit(divider.left, 5), Some(Hit::Divider(2)));
+        // Hiding the arrow leaves the icons that are always shown.
+        assert_eq!(l.tray[0].left, l.wifi.right);
+        assert_eq!(l.hit(0, 0), Some(Hit::Start));
+        let other = BarLayout::new(WIDE, 96, &s, &only(1), None, true);
+        assert_eq!(other.status.len(), 1);
+    }
+
+    #[test]
+    fn parts_are_dragged_to_the_one_under_the_mouse() {
+        let l = plain(1, Some(1));
+        let clock = l.status_part(Hit::Clock).unwrap();
+        assert_eq!(l.status_position(l.wifi.left + 1, 5), Some(2));
+        assert_eq!(l.status_position(0, 5), Some(0));
+        assert_eq!(l.status_position(9_999, 5), Some(clock));
+        assert_eq!(l.status_part(Hit::Overflow), Some(0));
+        assert_eq!(l.status_part(Hit::Start), None);
+        let mut carried = l.clone();
+        carried.carry(0, -10);
+        assert_eq!(carried.tray[0].left, l.tray[0].left - 10);
+        assert_eq!(carried.overflow.left, l.overflow.left - 10);
+        assert_eq!(carried.wifi, l.wifi);
+    }
+
+    #[test]
+    fn dividers_between_apps_are_thin_and_no_apps() {
+        let buttons = [Button::App, Button::Divider, Button::App];
+        let l = BarLayout::new(WIDE, 96, &Settings::default(), &buttons, None, true);
+        assert_eq!((l.apps[1].width(), l.apps[2].left), (16, 48 + 48 + 16));
+        assert_eq!(l.hit(l.apps[1].left, 5), Some(Hit::AppDivider(1)));
+        assert_eq!(l.hit(l.apps[2].left, 5), Some(Hit::App(2)));
     }
 
     #[test]
@@ -505,7 +763,7 @@ mod tests {
             (72, 1080),
             96,
             &with(Edge::Left, Place::Start),
-            3,
+            &only(3),
             None,
             true,
         );
@@ -524,7 +782,7 @@ mod tests {
 
     #[test]
     fn a_tiny_monitor_does_not_panic() {
-        let l = BarLayout::new((50, 48), 96, &Settings::default(), 5, Some(5), true);
+        let l = BarLayout::new((50, 48), 96, &Settings::default(), &only(5), Some(5), true);
         assert!(l.apps.is_empty());
     }
 }

@@ -4,9 +4,10 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate_common::groups::Group;
-use crate_common::layout::{scale, BarLayout, Hit, Rect};
+use crate_common::layout::{scale, BarLayout, Button, Hit, Rect};
 use crate_common::names::{Mode, CLOSE_START_MESSAGE, OPEN_START_MESSAGE, STOP_EVENT};
-use crate_common::settings::Edge;
+use crate_common::settings::{Edge, Settings};
+use crate_common::status::Part;
 use crate_common::tray::{self, Area, Click};
 use crate_ui::menu::{Entry, Item};
 use crate_win::dragdrop::{DropTarget, Effect};
@@ -55,14 +56,31 @@ pub struct Bar {
 
 /// The layout of a bar window. Tray icons belong to the main monitor only.
 pub fn layout_of(app: &App, window: &Window, monitor: &Monitor) -> BarLayout {
+    let buttons: Vec<Button> = app.groups.borrow().iter().map(button).collect();
+    layout_with(app, window, monitor, &app.settings.get(), &buttons)
+}
+
+fn button(group: &Group<AppWindow>) -> Button {
+    match group.is_divider() {
+        true => Button::Divider,
+        false => Button::App,
+    }
+}
+
+fn layout_with(
+    app: &App,
+    window: &Window,
+    monitor: &Monitor,
+    settings: &Settings,
+    buttons: &[Button],
+) -> BarLayout {
     let tray = monitor.primary.then(|| app.tray_icons(Area::Visible).len());
-    let apps = app.groups.borrow().len();
     let has_bluetooth = *app.bluetooth.borrow() != bluetooth::State::Unavailable;
     BarLayout::new(
         window.client_size(),
         monitor.dpi,
-        &app.settings.get(),
-        apps,
+        settings,
+        buttons,
         tray,
         has_bluetooth,
     )
@@ -144,13 +162,14 @@ impl Bar {
 
     fn paint(&self, window: &Window) {
         let layout = self.layout(window);
+        let (shown, mark) = self.while_dragging(window, &layout);
         let background = self.app.theme.get().background;
         let result = self.painter.paint(
             &self.app.factory,
             window,
             self.monitor.dpi,
             background,
-            |c| self.draw(c, &layout),
+            |c| self.draw(c, &layout, &shown, mark),
         );
         match result {
             Ok(()) => self.app.frame_drawn(),
@@ -158,7 +177,48 @@ impl Bar {
         }
     }
 
-    fn draw(&self, c: &Canvas, layout: &BarLayout) {
+    /// Everything where it would be after dropping what is being dragged, and
+    /// the place that it would take. A part of the group with the clock is
+    /// already under the mouse. An app is drawn there separately.
+    fn while_dragging(&self, window: &Window, layout: &BarLayout) -> (BarLayout, Option<Rect>) {
+        let drag = self.drag.borrow();
+        let Some(d) = drag.as_ref().filter(|d| d.moving) else {
+            return (layout.clone(), None);
+        };
+        let mut settings = self.app.settings.get();
+        let mut buttons: Vec<Button> = self.app.groups.borrow().iter().map(button).collect();
+        if let Hit::App(from) | Hit::AppDivider(from) = d.hit {
+            let to = layout.app_position(d.at.0, d.at.1);
+            if from < buttons.len() && to < buttons.len() {
+                let moved = buttons.remove(from);
+                buttons.insert(to, moved);
+            }
+            let shown = layout_with(&self.app, window, &self.monitor, &settings, &buttons);
+            let mark = shown.apps.get(to).copied();
+            return (shown, mark);
+        }
+        let from = layout.status_part(d.hit);
+        let to = layout.status_position(d.at.0, d.at.1);
+        let (Some(from), Some(to)) = (from, to) else {
+            return (layout.clone(), None);
+        };
+        settings.bar_status = settings.bar_status.moved(from, to);
+        let mut shown = layout_with(&self.app, window, &self.monitor, &settings, &buttons);
+        let place = |l: &BarLayout, part| {
+            let found = l.status.iter().find(|(i, _, _)| *i == part);
+            found.map(|(_, _, area)| *area)
+        };
+        let mark = place(&shown, to);
+        if let (Some(old), Some(new)) = (place(layout, from), mark) {
+            let by = layout.along(d.at.0 - d.start.0, d.at.1 - d.start.1);
+            shown.carry(to, layout.span(&old).0 + by - shown.span(&new).0);
+        }
+        (shown, mark)
+    }
+
+    /// `base` is where everything is, and `layout` where it would be after
+    /// dropping what is being dragged.
+    fn draw(&self, c: &Canvas, base: &BarLayout, layout: &BarLayout, mark: Option<Rect>) {
         let theme = self.app.theme.get();
         let px = |v: i32| self.px(v);
         let hot = |hit: Hit, area: Rect| {
@@ -166,6 +226,13 @@ impl Bar {
                 c.fill(area.inset(px(4)), px(6) as f32, theme.hover);
             }
         };
+
+        // Where something dragged is going to be.
+        if let Some(slot) = mark {
+            let area = slot.inset(px(4));
+            c.fill(area, px(6) as f32, theme.accent.fade(0.18));
+            c.outline(area, px(6) as f32, px(2) as f32, theme.accent);
+        }
 
         // Start button: a small crate, three slats.
         hot(Hit::Start, layout.start);
@@ -181,36 +248,19 @@ impl Bar {
             c.fill(area, px(1) as f32, theme.accent);
         }
 
-        self.draw_apps(c, layout);
+        self.draw_apps(c, base, layout);
+        for (i, part, area) in &layout.status {
+            if *part == Part::Divider {
+                let hot = self.hover.get() == Some(Hit::Divider(*i));
+                self.draw_divider(c, *area, hot);
+            }
+        }
         if self.monitor.primary {
             self.draw_tray(c, layout, &hot);
         }
-
-        hot(Hit::Clock, layout.clock);
-        let (time, date) = &*self.app.clock.borrow();
-        let half = (layout.clock.top + layout.clock.bottom) / 2;
-        let (align, edge) = if layout.vertical {
-            (Align::Centre, 0)
-        } else {
-            (Align::Right, px(14))
-        };
-        // Two lines that meet in the middle, whatever the size of the bar.
-        let line = |top: i32| Rect {
-            top,
-            bottom: top + px(18),
-            right: layout.clock.right - edge,
-            ..layout.clock
-        };
-        c.text(time, line(half - px(18)), align, Font::Small, theme.text);
-        c.text(date, line(half - px(1)), align, Font::Small, theme.muted);
-        if self.app.notifications.borrow().unread > 0 {
-            let dot = Rect {
-                left: layout.clock.right - px(9),
-                right: layout.clock.right - px(3),
-                top: half - px(3),
-                bottom: half + px(3),
-            };
-            c.fill(dot, px(3) as f32, theme.accent);
+        if layout.clock != Rect::default() {
+            hot(Hit::Clock, layout.clock);
+            self.draw_clock(c, layout);
         }
 
         // Show desktop: a thin line, and the whole strip under the mouse.
@@ -237,6 +287,61 @@ impl Bar {
         c.fill(line, 0.0, theme.muted.fade(0.5));
     }
 
+    /// A thin line across the bar, in the middle of its place.
+    fn draw_divider(&self, c: &Canvas, slot: Rect, hot: bool) {
+        let theme = self.app.theme.get();
+        let thin = self.px(2);
+        let line = if self.app.settings.get().bar_edge.is_side() {
+            let top = (slot.top + slot.bottom - thin) / 2;
+            Rect {
+                left: slot.left + self.px(16),
+                right: slot.right - self.px(16),
+                top,
+                bottom: top + thin,
+            }
+        } else {
+            let left = (slot.left + slot.right - thin) / 2;
+            Rect {
+                left,
+                right: left + thin,
+                top: slot.top + self.px(12),
+                bottom: slot.bottom - self.px(12),
+            }
+        };
+        let colour = theme.muted.fade(if hot { 1.0 } else { 0.5 });
+        c.fill(line, thin as f32 / 2.0, colour);
+    }
+
+    fn draw_clock(&self, c: &Canvas, layout: &BarLayout) {
+        let theme = self.app.theme.get();
+        let px = |v: i32| self.px(v);
+        let (time, date) = &*self.app.clock.borrow();
+        let half = (layout.clock.top + layout.clock.bottom) / 2;
+        let (align, edge) = if layout.vertical {
+            (Align::Centre, 0)
+        } else {
+            (Align::Right, px(14))
+        };
+        // Two lines that meet in the middle, whatever the size of the bar.
+        let line = |top: i32| Rect {
+            top,
+            bottom: top + px(18),
+            right: layout.clock.right - edge,
+            ..layout.clock
+        };
+        c.text(time, line(half - px(18)), align, Font::Small, theme.text);
+        c.text(date, line(half - px(1)), align, Font::Small, theme.muted);
+        if self.app.notifications.borrow().unread > 0 {
+            let dot = Rect {
+                left: layout.clock.right - px(9),
+                right: layout.clock.right - px(3),
+                top: half - px(3),
+                bottom: half + px(3),
+            };
+            c.fill(dot, px(3) as f32, theme.accent);
+        }
+    }
+
     fn draw_tray(&self, c: &Canvas, layout: &BarLayout, hot: &dyn Fn(Hit, Rect)) {
         let theme = self.app.theme.get();
         let px = |v: i32| self.px(v);
@@ -250,8 +355,11 @@ impl Bar {
             c.diagonal(line, px(4) as f32, theme.background);
             c.diagonal(line, px(3) as f32 / 2.0, theme.text);
         };
-        hot(Hit::Overflow, layout.overflow);
-        symbol(glyph::UP, layout.overflow, theme.muted);
+        let hidden = |area: Rect| area == Rect::default();
+        if !hidden(layout.overflow) {
+            hot(Hit::Overflow, layout.overflow);
+            symbol(glyph::UP, layout.overflow, theme.muted);
+        }
 
         let drag = self.drag.borrow();
         let icons = self.app.tray_icons(Area::Visible);
@@ -289,19 +397,26 @@ impl Bar {
             c.fill(line, px(1) as f32, theme.accent);
         }
 
-        hot(Hit::Bluetooth, layout.bluetooth);
-        match &*self.app.bluetooth.borrow() {
-            bluetooth::State::Unavailable => {}
-            bluetooth::State::Off => crossed(glyph::BLUETOOTH, layout.bluetooth),
-            bluetooth::State::On(_) => symbol(glyph::BLUETOOTH, layout.bluetooth, theme.text),
+        if !hidden(layout.bluetooth) {
+            hot(Hit::Bluetooth, layout.bluetooth);
+            match &*self.app.bluetooth.borrow() {
+                bluetooth::State::Unavailable => {}
+                bluetooth::State::Off => crossed(glyph::BLUETOOTH, layout.bluetooth),
+                bluetooth::State::On(_) => symbol(glyph::BLUETOOTH, layout.bluetooth, theme.text),
+            }
         }
-        hot(Hit::Wifi, layout.wifi);
-        match self.link() {
-            Link::Ethernet => symbol(glyph::ETHERNET, layout.wifi, theme.text),
-            Link::Wifi(_) => symbol(glyph::WIFI, layout.wifi, theme.text),
-            Link::Waiting => symbol(glyph::NO_NETWORK, layout.wifi, theme.muted),
-            Link::WifiOff => crossed(glyph::WIFI, layout.wifi),
-            Link::EthernetOff => crossed(glyph::ETHERNET, layout.wifi),
+        if !hidden(layout.wifi) {
+            hot(Hit::Wifi, layout.wifi);
+            match self.link() {
+                Link::Ethernet => symbol(glyph::ETHERNET, layout.wifi, theme.text),
+                Link::Wifi(_) => symbol(glyph::WIFI, layout.wifi, theme.text),
+                Link::Waiting => symbol(glyph::NO_NETWORK, layout.wifi, theme.muted),
+                Link::WifiOff => crossed(glyph::WIFI, layout.wifi),
+                Link::EthernetOff => crossed(glyph::ETHERNET, layout.wifi),
+            }
+        }
+        if hidden(layout.volume) {
+            return;
         }
         hot(Hit::Volume, layout.volume);
         let audio = self.app.audio.borrow();
@@ -310,7 +425,7 @@ impl Bar {
         symbol(speaker, layout.volume, theme.text);
     }
 
-    fn draw_apps(&self, c: &Canvas, layout: &BarLayout) {
+    fn draw_apps(&self, c: &Canvas, base: &BarLayout, layout: &BarLayout) {
         let theme = self.app.theme.get();
         let px = |v: i32| self.px(v);
         let drag = self.drag.borrow();
@@ -319,18 +434,17 @@ impl Bar {
             .as_ref()
             .filter(|d| d.moving)
             .and_then(|d| match d.hit {
-                Hit::App(from) => Some((from, layout.app_position(d.at.0, d.at.1), d)),
+                Hit::App(from) | Hit::AppDivider(from) => {
+                    Some((from, base.app_position(d.at.0, d.at.1), d))
+                }
                 _ => None,
             });
-        // Where a dragged button, or a new pin, is going to be.
+        // Where a new pin is going to be.
         let mark = |slot: Rect| {
             let area = slot.inset(px(4));
             c.fill(area, px(6) as f32, theme.accent.fade(0.18));
             c.outline(area, px(6) as f32, px(2) as f32, theme.accent);
         };
-        if let Some(slot) = lifted.and_then(|(_, to, _)| layout.apps.get(to)) {
-            mark(*slot);
-        }
         for (i, group) in groups.iter().enumerate().take(layout.apps.len()) {
             // The other buttons make room, as they will be after the drop.
             let at = match lifted {
@@ -342,12 +456,16 @@ impl Bar {
                 None => i,
             };
             if let Some(slot) = layout.apps.get(at) {
-                let hot = lifted.is_none() && self.hover.get() == Some(Hit::App(i));
-                self.draw_app(c, group, *slot, hot);
+                let hit = self.hover.get().filter(|_| lifted.is_none());
+                if group.is_divider() {
+                    self.draw_divider(c, *slot, hit == Some(Hit::AppDivider(i)));
+                } else {
+                    self.draw_app(c, group, *slot, hit == Some(Hit::App(i)));
+                }
             }
         }
         if let Some((from, _, d)) = lifted {
-            if let (Some(group), Some(slot)) = (groups.get(from), layout.apps.get(from)) {
+            if let (Some(group), Some(slot)) = (groups.get(from), base.apps.get(from)) {
                 let by = layout.along(d.at.0 - d.start.0, d.at.1 - d.start.1);
                 let slot = if layout.vertical {
                     Rect {
@@ -362,7 +480,11 @@ impl Bar {
                         ..*slot
                     }
                 };
-                self.draw_app(c, group, slot, true);
+                if group.is_divider() {
+                    self.draw_divider(c, slot, true);
+                } else {
+                    self.draw_app(c, group, slot, true);
+                }
             }
         }
         if self.pinning.get() {
@@ -370,13 +492,13 @@ impl Bar {
             mark(if layout.vertical {
                 Rect {
                     top: last.bottom,
-                    bottom: last.bottom + last.height(),
+                    bottom: last.bottom + layout.start.height(),
                     ..last
                 }
             } else {
                 Rect {
                     left: last.right,
-                    right: last.right + last.width(),
+                    right: last.right + layout.start.width(),
                     ..last
                 }
             });
@@ -445,6 +567,11 @@ impl Bar {
         self.stop_tip(window);
         let layout = self.layout(window);
         let open = |content, area| {
+            // Win+N also works while the clock is hidden.
+            let area = match area == Rect::default() {
+                true => layout.desktop,
+                false => area,
+            };
             if let Some(flyout) = self.app.flyout.get() {
                 flyout.toggle(content, window.rect_to_screen(area), self.monitor);
             }
@@ -452,6 +579,7 @@ impl Bar {
         match hit {
             Hit::Start => window::broadcast(window::registered_message(OPEN_START_MESSAGE)),
             Hit::App(i) => self.click_app(window, i),
+            Hit::AppDivider(_) | Hit::Divider(_) => {}
             Hit::Tray(i) => self.click_tray(i, Click::Left),
             Hit::Overflow => open(Content::Overflow, layout.overflow),
             Hit::Bluetooth => {
@@ -570,6 +698,7 @@ impl Bar {
             File(String),
             New,
             Pin,
+            Divide,
             EndTask,
             Close,
         }
@@ -598,6 +727,8 @@ impl Bar {
             ("Pin to taskbar", glyph::PIN)
         };
         rows.push(Item::new(pin, Choice::Pin).glyph(symbol).into());
+        let divide = Item::new("Add divider before", Choice::Divide);
+        rows.push(divide.glyph(glyph::ADD).into());
         if !group.windows.is_empty() {
             let close = match group.windows.len() {
                 1 => "Close window",
@@ -612,6 +743,7 @@ impl Bar {
             Some(Choice::File(file)) => self.app.launch(&group.key, vec![file]),
             Some(Choice::New) => self.app.launch(&group.key, Vec::new()),
             Some(Choice::Pin) => self.app.set_pinned(&group.key, !group.pinned),
+            Some(Choice::Divide) => self.app.divide(i),
             Some(Choice::EndTask) => self.app.end_task(&group),
             Some(Choice::Close) => group.windows.iter().for_each(|w| w.close()),
             None => {}
@@ -625,8 +757,19 @@ impl Bar {
             Settings(&'static str),
             DoNotDisturb,
             Bluetooth(bool),
+            /// Take away a divider between apps.
+            JoinApps(String),
+            /// Change the part with this place in the group with the clock.
+            Join(usize),
+            Divide(usize),
+            Hide(usize),
         }
         self.hide_preview();
+        let part = hit.and_then(|hit| self.layout(window).status_part(hit));
+        let join = |choice| -> Entry<Choice> {
+            let item = Item::new("Remove divider", choice);
+            item.glyph(glyph::DELETE).into()
+        };
         let open = |text: &str, glyph, target| -> Entry<Choice> {
             Item::new(text, Choice::Open(target)).glyph(glyph).into()
         };
@@ -635,7 +778,13 @@ impl Bar {
                 .glyph(glyph::SETTINGS)
                 .into()
         };
-        let rows = match hit {
+        let mut rows = match hit {
+            Some(Hit::Divider(i)) => vec![join(Choice::Join(i))],
+            Some(Hit::AppDivider(i)) => {
+                let groups = self.app.groups.borrow();
+                let key = groups.get(i).map(|g| g.key.clone());
+                vec![join(Choice::JoinApps(key.unwrap_or_default()))]
+            }
             Some(Hit::Clock) => {
                 let quiet = self.app.notifications.borrow().do_not_disturb;
                 vec![
@@ -680,10 +829,23 @@ impl Bar {
                 settings("Taskbar settings", "taskbar"),
             ],
         };
+        if let Some(i) = part.filter(|_| !matches!(hit, Some(Hit::Divider(_)))) {
+            let status = self.app.settings.get().bar_status;
+            let divide = Item::new("Add divider before", Choice::Divide(i));
+            let hide = Item::new("Hide from taskbar", Choice::Hide(i));
+            rows.push(Entry::Line);
+            rows.push(divide.glyph(glyph::ADD).enabled(status.can_divide()).into());
+            rows.push(hide.glyph(glyph::CLOSE).into());
+            rows.push(settings("Arrange these items", "taskbar-items"));
+        }
         match self.app.menu(window, rows) {
             Some(Choice::Open(target)) => detached(move || shell::open(target)),
             Some(Choice::Settings(page)) => detached(move || process::open_settings(page)),
             Some(Choice::DoNotDisturb) => self.app.toggle_do_not_disturb(),
+            Some(Choice::JoinApps(key)) => self.app.set_pinned(&key, false),
+            Some(Choice::Join(i)) => self.app.change_status(|s| s.joined(i)),
+            Some(Choice::Divide(i)) => self.app.change_status(|s| s.divided(i)),
+            Some(Choice::Hide(i)) => self.app.change_status(|s| s.toggled(i)),
             Some(Choice::Bluetooth(on)) => self.app.bluetooth(bluetooth::Command::Turn(on)),
             None => {}
         }
@@ -788,9 +950,14 @@ impl Bar {
             window.stop_timer(TIMER_PREVIEW);
             self.hide_preview();
             self.stop_tip(window);
-            if tray.is_some() {
+            if let Some(Hit::Tray(i)) = tray {
                 // Somewhere to drop icons that should be hidden.
-                let area = window.rect_to_screen(self.layout(window).overflow);
+                let layout = self.layout(window);
+                let area = match layout.tray.get(i) {
+                    Some(icon) if layout.overflow == Rect::default() => *icon,
+                    _ => layout.overflow,
+                };
+                let area = window.rect_to_screen(area);
                 if let Some(flyout) = self.app.flyout.get() {
                     flyout.show_for_drag(area, self.monitor);
                 }
@@ -818,10 +985,14 @@ impl Bar {
             return;
         }
         close_start();
+        let layout = self.layout(window);
+        if let (Some(from), Some(to)) = (layout.status_part(drag.hit), layout.status_position(x, y))
+        {
+            self.app.change_status(|s| s.moved(from, to));
+        }
         match drag.hit {
-            Hit::App(from) => {
-                let to = self.layout(window).app_position(x, y);
-                self.app.reorder(from, to);
+            Hit::App(from) | Hit::AppDivider(from) => {
+                self.app.reorder(from, layout.app_position(x, y));
             }
             Hit::Tray(from) => {
                 let icons = self.app.tray_icons(Area::Visible);
