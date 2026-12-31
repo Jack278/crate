@@ -26,7 +26,7 @@ use crate_win::files::{Change, Operation};
 use crate_win::sync::Singleton;
 use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Kind, Message, OwnedWindow, Window};
-use crate_win::{folders, icons, monitor, session, shell, Result};
+use crate_win::{folders, icons, monitor, session, shell, shell_menu, Result};
 
 use crate::frame::Frame;
 use crate::properties;
@@ -141,6 +141,14 @@ fn store(name: &str) -> Store {
 }
 
 pub fn main() {
+    if std::env::args().nth(1).as_deref() == Some(shell_menu::HOST_ARGUMENT) {
+        if let Err(e) = shell_menu::host() {
+            let log = Log::open(session::log_dir().as_deref(), "files");
+            log.write(&format!("menu of other programs failed: {e}"));
+        }
+        // Not a return, because threads of other programs may never end.
+        std::process::exit(0);
+    }
     let log = Log::open(session::log_dir().as_deref(), "files");
     if let Err(e) = run(log) {
         Log::open(session::log_dir().as_deref(), "files").write(&format!("fatal: {e}"));

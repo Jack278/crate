@@ -77,7 +77,7 @@ One `crate-files` process has every window. A second start hands its request to 
 - Audio and video play through Media Foundation, which loads when somebody first presses play. The graphics card decodes and shrinks the pictures. Formats and sizes it does not support, such as H.264 above 4096 pixels, use the processor and much more memory.
 - A playing file is locked by Windows, so Crate lets go of it before it moves, renames or deletes anything.
 - Computers come from Windows' Network folder and from connections used before, shares from `WNetEnumResource`. If a computer asks for a password, Windows shows its own window for it.
-- Extensions of other programs only load when somebody opens **More options**.
+- Extensions of other programs only load when somebody opens **More options**. They load in a helper, `crate-files --shell-menu`, so one that hangs or crashes cannot take a window along. The menu says **Loading…** until the helper answers. A program that keeps the helper waiting for two seconds is left out. The helper ends when the menu closes, or once a chosen command has finished. The desktop uses it too.
 
 Installing makes `crate-files` the user's default for opening folders, and uninstalling puts the old default back. Some programs start Explorer directly. In shell mode the taskbar notices their window, opens the same folder in Crate and closes it. Places that are no real folder, such as Control Panel, stay in Explorer. **Use Crate for all folders** in the settings turns both off.
 

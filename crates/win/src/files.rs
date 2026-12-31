@@ -508,9 +508,9 @@ pub fn openers(extension: &str) -> Vec<Opener> {
 /// The menu that Windows and installed programs offer for some files, as data
 /// that Crate can draw itself.
 ///
-/// This loads other companies' shell extensions into the process, which is why
-/// the desktop and the file manager are separate from the taskbar.
-pub struct ShellMenu {
+/// This loads other companies' shell extensions into the process, and waits for
+/// them. Everything with a window uses `shell_menu::HostedMenu` instead.
+pub(crate) struct ShellMenu {
     menu: IContextMenu,
     handle: HMENU,
     window: Window,
@@ -539,12 +539,13 @@ pub enum ShellEntry {
 #[derive(Debug, Clone, Copy)]
 pub enum ShellThen {
     Run(u32),
-    /// Pass this to `ShellMenu::entries`.
+    /// Pass this to `HostedMenu::entries`.
     Open(ShellSub),
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct ShellSub(isize, usize);
+/// The handle of a submenu, and its position in the menu above it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ShellSub(pub(crate) isize, pub(crate) usize);
 
 impl ShellMenu {
     const FIRST: u32 = 1;
@@ -609,7 +610,8 @@ impl ShellMenu {
         // SAFETY: a stale handle has no items.
         let count = unsafe { GetMenuItemCount(Some(handle)) }.max(0);
         let mut entries: Vec<ShellEntry> = Vec::new();
-        for entry in (0..count as u32).filter_map(|i| Self::entry(handle, i)) {
+        let found = (0..count as u32).filter_map(|i| Self::entry(handle, i));
+        for entry in without_doubles(found.collect()) {
             match &entry {
                 // Leaving things out can leave two lines next to each other.
                 ShellEntry::Line if matches!(entries.last(), None | Some(ShellEntry::Line)) => {}
@@ -732,6 +734,29 @@ impl ShellMenu {
         // SAFETY: `command` and the verb outlive the call.
         unsafe { self.menu.InvokeCommand(&command) }
     }
+}
+
+/// Programs with an entry for the short menu of Windows 11 often have an older
+/// one for the long menu too, and Windows lists both. Keep the last, which is
+/// the older one: it does not depend on yet another process.
+fn without_doubles(entries: Vec<ShellEntry>) -> Vec<ShellEntry> {
+    let name = |e: &ShellEntry| match e {
+        ShellEntry::Item {
+            text,
+            enabled: true,
+            then: ShellThen::Run(_),
+            ..
+        } => Some(text.clone()),
+        _ => None,
+    };
+    let names: Vec<Option<String>> = entries.iter().map(name).collect();
+    let mut at = 0;
+    let mut entries = entries;
+    entries.retain(|_| {
+        at += 1;
+        names[at - 1].is_none() || !names[at..].contains(&names[at - 1])
+    });
+    entries
 }
 
 /// Menu texts mark their shortcut letter with `&`, and write `&` as `&&`. A

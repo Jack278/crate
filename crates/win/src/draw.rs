@@ -68,6 +68,10 @@ impl Image {
             pixels,
         })
     }
+
+    pub(crate) fn pixels(&self) -> &[u8] {
+        &self.pixels
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

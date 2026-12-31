@@ -33,7 +33,8 @@ const MOST_WIDTH: i32 = 460;
 /// How long the mouse rests on a row before its submenu opens, in ticks.
 const OPEN_TICKS: u32 = 6;
 
-type Load<T> = Rc<dyn Fn() -> Vec<Entry<T>>>;
+/// `None` means that the contents are not known yet.
+type Load<T> = Rc<dyn Fn() -> Option<Vec<Entry<T>>>>;
 
 enum Then<T> {
     Choose(T),
@@ -72,6 +73,15 @@ impl<T> Item<T> {
     /// An item that opens a menu of its own. The contents are only made when
     /// they are needed, every time the submenu opens.
     pub fn sub(text: impl Into<String>, load: impl Fn() -> Vec<Entry<T>> + 'static) -> Self {
+        Self::later(text, move || Some(load()))
+    }
+
+    /// Like `sub`, for contents that take a while. The submenu says so and asks
+    /// again until `load` has them, and the menu can be used meanwhile.
+    pub fn later(
+        text: impl Into<String>,
+        load: impl Fn() -> Option<Vec<Entry<T>>> + 'static,
+    ) -> Self {
         Self::made(text, Then::Open(Rc::new(load)))
     }
 
@@ -156,7 +166,7 @@ fn lower<T: 'static>(entries: Vec<Entry<T>>, values: &Values<T>) -> Vec<Entry<us
             }
             Then::Open(load) => {
                 let values = values.clone();
-                Then::Open(Rc::new(move || lower(load(), &values)))
+                Then::Open(Rc::new(move || Some(lower(load()?, &values))))
             }
         },
         text: i.text,
@@ -218,6 +228,14 @@ struct Spot {
     button: usize,
 }
 
+/// What a submenu needs to replace itself once its contents are known.
+struct Waiting {
+    load: Load<usize>,
+    anchor: Rect,
+    /// The keyboard goes to its first item then.
+    with_keys: bool,
+}
+
 /// One open menu window. Submenus are further levels.
 struct Level {
     entries: Vec<Entry<usize>>,
@@ -226,6 +244,7 @@ struct Level {
     hot: Option<usize>,
     /// The spot whose submenu is open.
     open: Option<usize>,
+    waiting: Option<Waiting>,
     scroll: i32,
     /// Everything, and as much of it as fits on the screen.
     height: i32,
@@ -437,6 +456,7 @@ impl Session {
             spots,
             hot: None,
             open: None,
+            waiting: None,
             scroll: 0,
             height,
             shown,
@@ -537,15 +557,69 @@ impl Session {
             })
         };
         // Loading may show windows of its own, so nothing is borrowed here.
-        if let Some((load, anchor)) = found {
-            if self.push(load(), anchor, true).is_none() {
-                self.close_from(depth + 1);
+        let Some((load, anchor)) = found else {
+            return;
+        };
+        let loaded = load();
+        let waits = loaded.is_none();
+        let entries = loaded.unwrap_or_else(|| {
+            let soon = Item::new("Loading…", usize::MAX).enabled(false);
+            vec![soon.into()]
+        });
+        if self.push(entries, anchor, true).is_none() {
+            self.close_from(depth + 1);
+        } else if waits {
+            if let Some(level) = self.levels.borrow_mut().last_mut() {
+                level.waiting = Some(Waiting {
+                    load,
+                    anchor,
+                    with_keys: false,
+                });
             }
+        }
+    }
+
+    /// Fill the last submenu if its contents have arrived.
+    fn fill_waiting(self: &Rc<Self>) {
+        let load = {
+            let levels = self.levels.borrow();
+            let waiting = levels.last().and_then(|l| l.waiting.as_ref());
+            waiting.map(|w| w.load.clone())
+        };
+        let Some(entries) = load.and_then(|load| load()) else {
+            return;
+        };
+        // Only submenus wait, so there is always a menu above.
+        let (waiting, depth, parent) = {
+            let mut levels = self.levels.borrow_mut();
+            let depth = levels.len().saturating_sub(1);
+            let waiting = levels.last_mut().and_then(|l| l.waiting.take());
+            let Some(waiting) = waiting.filter(|_| depth > 0) else {
+                return;
+            };
+            (waiting, depth, levels[depth - 1].open)
+        };
+        self.close_from(depth);
+        if self.push(entries, waiting.anchor, true).is_none() {
+            return;
+        }
+        // The row above stays marked, as it was.
+        if let Some(above) = self.levels.borrow_mut().get_mut(depth - 1) {
+            above.open = parent;
+        }
+        if waiting.with_keys {
+            self.step_in(depth);
         }
     }
 
     /// Move the keyboard into a submenu that has just opened.
     fn step_in(&self, depth: usize) {
+        if let Some(level) = self.levels.borrow_mut().get_mut(depth) {
+            if let Some(waiting) = &mut level.waiting {
+                waiting.with_keys = true;
+                return;
+            }
+        }
         let first =
             self.levels.borrow().get(depth).and_then(|l| {
                 (0..l.spots.len()).find(|&i| l.item(i).is_some_and(|item| item.enabled))
@@ -554,6 +628,7 @@ impl Session {
     }
 
     fn tick(self: &Rc<Self>) {
+        self.fill_waiting();
         self.rested.set(self.rested.get() + 1);
         if self.rested.get() != OPEN_TICKS {
             return;
@@ -991,7 +1066,7 @@ mod tests {
         let Entry::Item(Item {
             then: Then::Choose(n),
             ..
-        }) = &load()[0]
+        }) = &load().unwrap()[0]
         else {
             panic!("the item in the submenu is gone");
         };

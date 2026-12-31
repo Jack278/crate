@@ -1,7 +1,7 @@
 ; Wraps the finished programs in one installer. The work itself is done by
 ; crate-setup.exe, which also lists Crate under Installed apps.
 ;
-;   ISCC.exe /DVersion=1.0.2 /DArch=x64 /DBin=C:\full\path\to\programs installer\crate.iss
+;   ISCC.exe /DVersion=1.0.3 /DArch=x64 /DBin=C:\full\path\to\programs installer\crate.iss
 ;
 ; Arch is x64 or x86. The result goes to the folder dist.
 

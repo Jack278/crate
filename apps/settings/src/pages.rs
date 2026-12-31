@@ -1029,7 +1029,9 @@ fn system(b: &mut Builder, removing: bool) {
         );
     }
     let version = format!("Crate {}", env!("CARGO_PKG_VERSION"));
-    b.text(HEIGHT - 44, 20, &version, Font::Small, true);
+    b.text(HEIGHT - 64, 20, &version, Font::Small, true);
+    let license = "Copyright © 2026 Jack Shuter. Released under the MIT License.";
+    b.text(HEIGHT - 44, 20, license, Font::Small, true);
 }
 
 /// The question before Crate removes itself.

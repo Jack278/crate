@@ -14,10 +14,10 @@ use std::process::{Child, Command};
 use std::time::Duration;
 
 use crate_common::names::FILES_CONTROL_CLASS;
-use crate_ui::menu::{click_item, MENU_CLASS};
+use crate_ui::menu::{click_item, MENU_CLASS, WHERE_MESSAGE};
 use crate_win::clipboard;
-use crate_win::driver::{key, letters, title, wait_for, windows};
-use crate_win::window::{send_to, Window};
+use crate_win::driver::{ask, click, key, letters, title, wait_for, windows};
+use crate_win::window::{registered_message, send_to, Window};
 
 const FILES_CLASS: &str = "Crate.Files";
 const FORM_CLASS: &str = "Crate.Form";
@@ -241,4 +241,35 @@ fn a_command_in_a_submenu() {
     soon("no folder was made", || {
         f.path(r"Inner\New folder").is_dir()
     });
+}
+
+#[test]
+#[ignore = "takes the focus; see the top of this file"]
+fn more_options_come_from_a_process_of_their_own() {
+    let f = Files::open("shell", &[], &["a.txt"], "a.txt");
+    let menu = f.open_menu();
+    f.click_in(&menu, "More options");
+    let sub = wait_for(Duration::from_secs(15), || {
+        let menus = windows(f.process.id(), MENU_CLASS);
+        let mut other = menus.into_iter().filter(|m| *m != menu);
+        other.find(|m| !matches!(title(m).as_str(), "" | "Loading…"))
+    });
+    let sub = sub.expect("the menu of other programs did not open");
+    let names = title(&sub);
+    assert!(!names.contains("did not answer"), "{names}");
+    // "Create shortcut", which Windows puts last in every language. The title
+    // is too short to have all the names, so ask where the items are.
+    let spot = |at| ask(&sub, registered_message(WHERE_MESSAGE), at, 0).filter(|s| *s != 0);
+    let last = (0..).map_while(spot).last().unwrap();
+    click(&sub, (last & 0xffff) as i32, (last >> 16) as i32, false);
+    soon("no shortcut was made", || {
+        let files = std::fs::read_dir(f.path("")).unwrap().flatten();
+        files.count() == 2
+    });
+    drop(f);
+    // It stays for a while after a command, but not for ever.
+    let ended = wait_for(Duration::from_secs(40), || {
+        crate_files_is_closed().then_some(())
+    });
+    ended.expect("the process with the menu did not end");
 }

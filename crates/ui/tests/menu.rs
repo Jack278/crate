@@ -16,7 +16,7 @@ use crate_common::layout::Rect;
 use crate_common::settings::Settings;
 use crate_ui::menu::{self, At, Entry, Item, MENU_CLASS, WHERE_MESSAGE};
 use crate_win::draw::Factory;
-use crate_win::driver::{ask, click, is_above, wait_for, windows};
+use crate_win::driver::{ask, click, is_above, title, wait_for, windows};
 use crate_win::theme::Theme;
 use crate_win::window::{self, registered_message, Handler, Kind, Message, Window};
 
@@ -109,6 +109,48 @@ fn a_click_on_something_greyed_out_does_nothing() {
     });
     assert_eq!(chosen, None);
     assert!(open, "the menu closed");
+}
+
+#[test]
+#[ignore = "takes the focus; see the top of this file"]
+fn a_slow_submenu_says_so_and_fills_itself() {
+    let area = Rect {
+        left: 200,
+        top: 200,
+        right: 700,
+        bottom: 500,
+    };
+    let owner = window::create(OWNER_CLASS, Kind::Frame, area, false, Rc::new(Quiet)).unwrap();
+    owner.show_at_its_place();
+    let user = std::thread::spawn(|| {
+        let shows = |name: &'static str| {
+            wait_for(SOON, move || {
+                let menus = windows(std::process::id(), MENU_CLASS);
+                menus.into_iter().find(|m| title(m) == name)
+            })
+        };
+        let menu = shows("More").expect("no menu opened");
+        click_item(&menu, 0, false);
+        let loading = shows("Loading…").is_some();
+        let full = shows("Late").expect("the submenu was not filled");
+        click_item(&full, 0, false);
+        loading
+    });
+    let opened = std::cell::Cell::new(None);
+    let more = Item::later("More", move || {
+        let since = opened.get().unwrap_or_else(std::time::Instant::now);
+        opened.set(Some(since));
+        (since.elapsed() > Duration::from_millis(600)).then(|| vec![Item::new("Late", 7).into()])
+    });
+    let chosen = menu::show(
+        &Factory::new().unwrap(),
+        Theme::of(&Settings::default()),
+        &owner,
+        At::Point(300, 300),
+        vec![more.into()],
+    );
+    assert!(user.join().unwrap(), "it did not say that it is loading");
+    assert_eq!(chosen, Some(7));
 }
 
 #[test]

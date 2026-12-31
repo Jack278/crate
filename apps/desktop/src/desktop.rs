@@ -26,6 +26,7 @@ use crate_win::draw::{glyph, Align, Canvas, Colour, Factory, Font, Image, Painte
 use crate_win::files::{self, Entry as File, Operation};
 use crate_win::mailbox::{mailbox, Mail};
 use crate_win::monitor::{self, Monitor};
+use crate_win::shell_menu::HostedMenu;
 use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Key, Kind, Message, OwnedWindow, Window};
 use crate_win::{clipboard, icons, process, session, shell, Result};
@@ -841,15 +842,14 @@ impl Desktop {
         let single = paths.len() == 1;
         // Other programs can take seconds to load, so only ask them once
         // somebody wants to see what they offer.
-        let shell_menu: Rc<OnceCell<Option<Rc<files::ShellMenu>>>> = Rc::default();
+        let shell_menu: Rc<OnceCell<Option<Rc<HostedMenu>>>> = Rc::default();
         let more = {
-            let (made, window, paths) = (shell_menu.clone(), *window, paths.clone());
-            Item::sub("More options", move || {
-                let menu =
-                    made.get_or_init(|| files::ShellMenu::new(&window, &paths).ok().map(Rc::new));
+            let (made, paths) = (shell_menu.clone(), paths.clone());
+            Item::later("More options", move || {
+                let menu = made.get_or_init(|| HostedMenu::new(&paths).ok().map(Rc::new));
                 match menu {
                     Some(menu) => shell_rows::shell(menu, None, Choice::Shell),
-                    None => Vec::new(),
+                    None => Some(Vec::new()),
                 }
             })
             .glyph(glyph::MORE)

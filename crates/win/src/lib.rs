@@ -39,6 +39,7 @@ pub mod secret;
 pub mod service;
 pub mod session;
 pub mod shell;
+pub mod shell_menu;
 pub mod store_startup;
 pub mod sync;
 pub mod text;

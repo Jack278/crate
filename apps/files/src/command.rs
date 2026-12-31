@@ -8,6 +8,7 @@ use crate_common::files::sort::{GroupBy, SortBy};
 use crate_common::files::views::View;
 use crate_common::settings::Settings;
 use crate_win::files::{self, Operation};
+use crate_win::shell_menu::HostedMenu;
 use crate_win::{clipboard, folders, process, shell};
 
 use crate::app::After;
@@ -365,7 +366,7 @@ impl Frame {
             }
             Command::MapDrive => files::map_network_drive(&self.window()),
             Command::Eject(path) => {
-                let menu = files::ShellMenu::new(&self.window(), &[path]);
+                let menu = HostedMenu::new(&[path]);
                 self.report(menu.and_then(|m| m.run_named("eject")));
             }
             Command::Settings => self.report(process::open_settings("files")),

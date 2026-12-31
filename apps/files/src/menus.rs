@@ -12,6 +12,7 @@ use crate_ui::menu::{self, At, Entry, Item};
 use crate_ui::shell_rows;
 use crate_win::draw::glyph;
 use crate_win::files;
+use crate_win::shell_menu::HostedMenu;
 
 use crate::chrome::Hit;
 use crate::command::{Command, Menu, Switch};
@@ -328,19 +329,15 @@ impl Frame {
             rows.push(item("Open Terminal here", glyph::TERMINAL, Command::Terminal).into());
             rows.push(item("Sort files by rules…", glyph::RULES, Command::Tidy).into());
             rows.push(item("Properties", glyph::INFO, Command::Properties).into());
-            let (window, folder) = (self.window(), folder.clone());
-            let made: Rc<OnceCell<Option<Rc<files::ShellMenu>>>> = Rc::default();
+            let folder = folder.clone();
+            let made: Rc<OnceCell<Option<Rc<HostedMenu>>>> = Rc::default();
             background = Some(made.clone());
             // Other programs are only asked once somebody wants to see them.
-            let more = Item::sub("More options", move || {
-                let menu = made.get_or_init(|| {
-                    files::ShellMenu::background(&window, &folder)
-                        .ok()
-                        .map(Rc::new)
-                });
+            let more = Item::later("More options", move || {
+                let menu = made.get_or_init(|| HostedMenu::background(&folder).ok().map(Rc::new));
                 match menu {
                     Some(menu) => shell_rows::shell(menu, None, Choice::Shell),
-                    None => Vec::new(),
+                    None => Some(Vec::new()),
                 }
             });
             rows.push(more.glyph(glyph::MORE).into());
@@ -592,15 +589,14 @@ impl Frame {
                 .keys("Alt+Enter")
                 .into(),
         );
-        let made: Rc<OnceCell<Option<Rc<files::ShellMenu>>>> = Rc::default();
+        let made: Rc<OnceCell<Option<Rc<HostedMenu>>>> = Rc::default();
         let more = {
-            let (made, window, paths) = (made.clone(), self.window(), paths.clone());
-            Item::sub("More options", move || {
-                let menu =
-                    made.get_or_init(|| files::ShellMenu::new(&window, &paths).ok().map(Rc::new));
+            let (made, paths) = (made.clone(), paths.clone());
+            Item::later("More options", move || {
+                let menu = made.get_or_init(|| HostedMenu::new(&paths).ok().map(Rc::new));
                 match menu {
                     Some(menu) => shell_rows::shell(menu, None, Choice::Shell),
-                    None => Vec::new(),
+                    None => Some(Vec::new()),
                 }
             })
         };
