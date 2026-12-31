@@ -4,14 +4,14 @@ version = 4
 
 [[package]]
 name = "crate-common"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "memchr",
 ]
 
 [[package]]
 name = "crate-desktop"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -21,7 +21,7 @@ dependencies = [
 
 [[package]]
 name = "crate-files"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "crate-indexer"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -40,7 +40,7 @@ dependencies = [
 
 [[package]]
 name = "crate-launcher"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -50,7 +50,7 @@ dependencies = [
 
 [[package]]
 name = "crate-probe"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -59,11 +59,11 @@ dependencies = [
 
 [[package]]
 name = "crate-resources"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "crate-settings"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -73,7 +73,7 @@ dependencies = [
 
 [[package]]
 name = "crate-setup"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -82,7 +82,7 @@ dependencies = [
 
 [[package]]
 name = "crate-shell-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -91,7 +91,7 @@ dependencies = [
 
 [[package]]
 name = "crate-taskbar"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-resources",
@@ -101,7 +101,7 @@ dependencies = [
 
 [[package]]
 name = "crate-ui"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "crate-win",
@@ -109,7 +109,7 @@ dependencies = [
 
 [[package]]
 name = "crate-win"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "crate-common",
  "windows",
