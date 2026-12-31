@@ -937,6 +937,8 @@ fn bluetooth(state: &bluetooth::State, dpi: u32) -> Stack<Action> {
         let on = matches!(state, bluetooth::State::On(_));
         let switch = s.rect(WIDTH - PAD - 44, y + 2, 44, 24);
         s.place(switch, Widget::Switch(on), Some(Action::Bluetooth(!on)));
+        // The switch is nearly as tall as the heading, so keep the list off it.
+        s.skip(6);
     }
     // Windows has no way for other programs to connect every kind of device,
     // so its own settings do that.
