@@ -30,6 +30,8 @@ use crate_win::theme::Theme;
 use crate_win::window::{self, Handler, Key, Kind, Message, OwnedWindow, Window};
 use crate_win::{clipboard, icons, process, session, shell, Result};
 
+use crate::picker::Picker;
+use crate::spotlight::{self, Command, Shown};
 use crate::wallpaper::{place, Wallpaper};
 
 const POST_MAIL: usize = 1;
@@ -39,22 +41,30 @@ const TIMER_LIST: usize = 2;
 
 const DRAG_DISTANCE: i32 = 5;
 const RECYCLE_BIN: &str = "shell:RecycleBinFolder";
+/// The icon that opens the pictures of Windows Spotlight. Not a real path.
+const SPOTLIGHT: &str = "crate:spotlight";
+const SPOTLIGHT_NAME: &str = "Windows Spotlight";
 
 /// One notch of the mouse wheel.
 const NOTCH: i32 = 120;
 
 enum Job {
-    /// Whether to include the Recycle Bin.
-    List(bool),
+    /// Whether to include the Recycle Bin, and the icon of Spotlight.
+    List(bool, bool),
     /// The path, and the size in pixels.
     Icon(String, i32),
     Wallpaper(String, u32, u32),
+    /// A picture for the panel of Spotlight.
+    Sample(String, u32, u32),
 }
 
 enum Update {
     Files(Vec<File>),
     Icon(String, i32, Option<Image>),
     Wallpaper(Option<Image>),
+    Sample(String, Option<Image>),
+    /// `None` while Windows is not set to Spotlight.
+    Spotlight(Option<Shown>),
 }
 
 /// Icons are only loaded while `size` is still the size that is wanted.
@@ -64,11 +74,15 @@ fn worker(mail: Mail<Update>, wanted: Arc<AtomicI32>) -> Sender<Job> {
         let Ok(_com) = Com::for_shell() else { return };
         while let Ok(job) = receive.recv() {
             mail.send(match job {
-                Job::List(bin) => Update::Files(list(bin)),
+                Job::List(bin, spotlight) => Update::Files(list(bin, spotlight)),
                 Job::Icon(_, size) if size != wanted.load(Ordering::Relaxed) => continue,
                 Job::Icon(path, size) => {
                     let image = icons::from_path(&path, size, true);
                     Update::Icon(path, size, image)
+                }
+                Job::Sample(path, w, h) => {
+                    let image = icons::from_picture(&path, w, h);
+                    Update::Sample(path, image)
                 }
                 Job::Wallpaper(path, w, h) => Update::Wallpaper(icons::from_picture(&path, w, h)),
             });
@@ -77,12 +91,24 @@ fn worker(mail: Mail<Update>, wanted: Arc<AtomicI32>) -> Sender<Job> {
     send
 }
 
-fn list(bin: bool) -> Vec<File> {
+/// Icons that Crate makes up. There is no file to move, rename or delete.
+fn is_made_up(path: &str) -> bool {
+    path == RECYCLE_BIN || path == SPOTLIGHT
+}
+
+fn list(bin: bool, spotlight: bool) -> Vec<File> {
     let mut entries = Vec::new();
     if bin {
         entries.push(File {
             name: RECYCLE_BIN_NAME.into(),
             path: RECYCLE_BIN.into(),
+            directory: false,
+        });
+    }
+    if spotlight {
+        entries.push(File {
+            name: SPOTLIGHT_NAME.into(),
+            path: SPOTLIGHT.into(),
             directory: false,
         });
     }
@@ -101,7 +127,7 @@ enum SortBy {
 }
 
 /// The order of the icons after sorting, as places in `items`. The Recycle Bin
-/// comes first, then folders. The newest and the largest files are on top.
+/// and Spotlight come first, then folders. The newest and the largest files are on top.
 fn sorted(items: &[Icon], by: SortBy) -> Vec<usize> {
     let mut keyed: Vec<_> = items
         .iter()
@@ -125,7 +151,7 @@ fn sorted(items: &[Icon], by: SortBy) -> Vec<usize> {
                 SortBy::Type => entry::extension(&e.name).to_lowercase(),
                 _ => String::new(),
             };
-            let first = (e.path != RECYCLE_BIN, !e.directory);
+            let first = (e.path != RECYCLE_BIN, e.path != SPOTLIGHT, !e.directory);
             ((first, std::cmp::Reverse(number), kind), i)
         })
         .collect();
@@ -216,6 +242,10 @@ struct Desktop {
     theme: Cell<Theme>,
     wallpaper: RefCell<Wallpaper>,
     picture: RefCell<Option<Image>>,
+    spotlight: RefCell<Option<Shown>>,
+    changer: Sender<Command>,
+    /// Made when it is first opened.
+    picker: OnceCell<Rc<Picker>>,
     items: RefCell<Vec<Icon>>,
     slots: RefCell<Vec<Slot>>,
     saved: RefCell<HashMap<String, Slot>>,
@@ -229,6 +259,9 @@ struct Desktop {
     /// The icon that our own drag started on. Set while files are being dragged
     /// out.
     dragging: Cell<Option<usize>>,
+    /// The icon that is being moved without a file behind it. Windows cannot
+    /// drag those, so they only move on the desktop.
+    carrying: Cell<Option<usize>>,
     /// Where the dragged icons would land.
     landing: RefCell<Vec<Slot>>,
     /// By the number of the monitor.
@@ -281,11 +314,19 @@ fn run(log: Log) -> Result<()> {
     let (mail, updates) = mailbox(control.poster(), POST_MAIL);
     let store = Store::new(session::data_dir(), DESKTOP_PLACES);
     let wanted = Arc::new(AtomicI32::new(0));
+    let spotlight = spotlight::shown();
+    let changer = spotlight::start({
+        let mail = mail.clone();
+        move |shown| mail.send(Update::Spotlight(shown))
+    });
     let desktop = Rc::new(Desktop {
         factory: Factory::new()?,
         theme: Cell::new(Theme::current()),
         wallpaper: RefCell::new(Wallpaper::current()),
         picture: RefCell::default(),
+        spotlight: RefCell::new(spotlight),
+        changer,
+        picker: OnceCell::new(),
         items: RefCell::default(),
         slots: RefCell::default(),
         saved: RefCell::new(store.load().iter().filter_map(|l| from_line(l)).collect()),
@@ -296,6 +337,7 @@ fn run(log: Log) -> Result<()> {
         band: RefCell::default(),
         renaming: RefCell::default(),
         dragging: Cell::new(None),
+        carrying: Cell::new(None),
         landing: RefCell::default(),
         rooms: RefCell::default(),
         settings: Cell::new(session::settings()),
@@ -389,8 +431,17 @@ impl Desktop {
         window::dark_menus(theme.dark);
     }
 
+    /// What Windows has saved, or today's picture of Spotlight.
+    fn current_wallpaper(&self) -> Wallpaper {
+        let mut wallpaper = Wallpaper::current();
+        if let Some(p) = self.spotlight.borrow().as_ref().and_then(Shown::picture) {
+            wallpaper.path = Some(p.path.clone());
+        }
+        wallpaper
+    }
+
     fn load_wallpaper(&self) {
-        let wallpaper = Wallpaper::current();
+        let wallpaper = self.current_wallpaper();
         // One picture serves every monitor, at the size of the largest.
         let screens = self.screens.borrow();
         let width = screens.iter().map(|s| s.monitor.area.width()).max();
@@ -495,9 +546,10 @@ impl Desktop {
                 }
             }
             // Names of files that have gone are not worth keeping. The
-            // Recycle Bin may only be hidden.
+            // Recycle Bin and Spotlight may only be hidden.
             saved.retain(|name, _| {
-                name == RECYCLE_BIN_NAME || items.iter().any(|i| i.entry.name == *name)
+                [RECYCLE_BIN_NAME, SPOTLIGHT_NAME].contains(&name.as_str())
+                    || items.iter().any(|i| i.entry.name == *name)
             });
             saved.iter().map(|(n, s)| to_line(n, *s)).collect()
         };
@@ -525,6 +577,27 @@ impl Desktop {
                 Update::Wallpaper(image) => {
                     self.picture.replace(image);
                 }
+                Update::Sample(path, image) => {
+                    if let Some(picker) = self.picker.get() {
+                        picker.receive(path, image);
+                    }
+                }
+                Update::Spotlight(shown) => {
+                    let on = shown.is_some();
+                    if let Some(picker) = self.picker.get() {
+                        match &shown {
+                            Some(shown) => picker.update(shown),
+                            None => picker.close(),
+                        }
+                    }
+                    let was_on = self.spotlight.replace(shown).is_some();
+                    if on != was_on {
+                        self.list();
+                    }
+                    if self.current_wallpaper() != *self.wallpaper.borrow() {
+                        self.load_wallpaper();
+                    }
+                }
             }
         }
         self.redraw();
@@ -546,7 +619,8 @@ impl Desktop {
     fn list(&self) {
         let s = self.settings.get();
         if s.desktop_icons {
-            let _ = self.jobs.send(Job::List(s.desktop_bin));
+            let spotlight = self.spotlight.borrow().is_some();
+            let _ = self.jobs.send(Job::List(s.desktop_bin, spotlight));
         }
     }
 
@@ -612,6 +686,7 @@ impl Desktop {
                 .collect(),
         );
         self.press.take();
+        self.stop_carrying();
         self.renaming.take();
         self.items.replace(items);
         self.arrange();
@@ -638,12 +713,60 @@ impl Desktop {
     /// Selected files that can be moved or deleted.
     fn selected_files(&self) -> Vec<String> {
         let mut paths = self.selected_paths();
-        paths.retain(|p| p != RECYCLE_BIN);
+        paths.retain(|p| !is_made_up(p));
         paths
     }
 
     fn open_selected(&self) {
-        self.selected_paths().into_iter().for_each(open);
+        for path in self.selected_paths() {
+            if path == SPOTLIGHT {
+                self.open_picker();
+            } else {
+                open(path);
+            }
+        }
+    }
+
+    /// Show the pictures of Spotlight next to its icon.
+    fn open_picker(&self) {
+        let slot = {
+            let items = self.items.borrow();
+            let at = items.iter().position(|i| i.entry.path == SPOTLIGHT);
+            at.and_then(|i| self.slots.borrow().get(i).copied())
+        };
+        let screens: Vec<Monitor> = self.screens.borrow().iter().map(|s| s.monitor).collect();
+        let found = screens.iter().find_map(|m| {
+            let cell = self.cell_area(m, slot?)?;
+            let icon = Rect {
+                left: cell.left + m.area.left,
+                top: cell.top + m.area.top,
+                right: cell.right + m.area.left,
+                bottom: cell.bottom + m.area.top,
+            };
+            let work = Self::work(m);
+            Some((Monitor { work, ..*m }, icon))
+        });
+        let (Some((monitor, icon)), Some(shown)) = (found, self.spotlight.borrow().clone()) else {
+            return;
+        };
+        if self.picker.get().is_none() {
+            let (jobs, changer) = (self.jobs.clone(), self.changer.clone());
+            let load = move |path, w, h| {
+                let _ = jobs.send(Job::Sample(path, w, h));
+            };
+            let choose = move |path| {
+                let _ = changer.send(Command::Choose(path));
+            };
+            match Picker::new(self.factory.clone(), load, choose, open) {
+                Ok(picker) => {
+                    let _ = self.picker.set(picker);
+                }
+                Err(e) => self.log.write(&format!("no Spotlight panel: {e}")),
+            }
+        }
+        if let Some(picker) = self.picker.get() {
+            picker.open(&shown, icon, monitor, self.theme.get());
+        }
     }
 
     fn start_renaming(&self) {
@@ -652,7 +775,7 @@ impl Desktop {
             return;
         };
         let items = self.items.borrow();
-        if let Some(item) = items.get(i).filter(|i| i.entry.path != RECYCLE_BIN) {
+        if let Some(item) = items.get(i).filter(|i| !is_made_up(&i.entry.path)) {
             let mut field = TextField::new(&item.label);
             if item.entry.directory {
                 field.select_all();
@@ -703,14 +826,18 @@ impl Desktop {
             Rename,
             Delete,
             EmptyBin,
+            NextPicture,
+            About(String),
             Properties,
             Shell(u32),
         }
-        let paths = self.selected_paths();
+        let mut paths = self.selected_paths();
         let Some(first) = paths.first().cloned() else {
             return;
         };
         let bin = first == RECYCLE_BIN;
+        // Other programs would not know what this is.
+        paths.retain(|p| p != SPOTLIGHT);
         let single = paths.len() == 1;
         // Other programs can take seconds to load, so only ask them once
         // somebody wants to see what they offer.
@@ -738,6 +865,27 @@ impl Desktop {
                 Entry::Line,
                 more.into(),
             ]
+        } else if first == SPOTLIGHT {
+            let mut rows = vec![
+                Item::new("Choose a picture", Choice::Open)
+                    .glyph(glyph::PICTURE)
+                    .into(),
+                Item::new("Next picture", Choice::NextPicture)
+                    .glyph(glyph::NEXT)
+                    .into(),
+            ];
+            let shown = self.spotlight.borrow();
+            let link = shown.as_ref().and_then(Shown::picture).map(|p| &p.link);
+            if let Some(link) = link.filter(|l| !l.is_empty()) {
+                let about = Choice::About(link.clone());
+                rows.push(Entry::Line);
+                rows.push(
+                    Item::new("About this picture", about)
+                        .glyph(glyph::INFO)
+                        .into(),
+                );
+            }
+            rows
         } else {
             let folder = {
                 let items = self.items.borrow();
@@ -817,6 +965,10 @@ impl Desktop {
             Choice::CopyPath => report(clipboard::write(window, &paths.join("\r\n"))),
             Choice::Rename => self.start_renaming(),
             Choice::Delete => operate(Operation::Delete { files: paths }),
+            Choice::NextPicture => {
+                let _ = self.changer.send(Command::Next);
+            }
+            Choice::About(link) => open(link),
             Choice::EmptyBin => report(process::open_files(&["--empty-bin"])),
             Choice::Properties => {
                 let mut arguments = vec!["--properties"];
@@ -861,6 +1013,7 @@ impl Desktop {
             Paste,
             Open(&'static str),
             Settings,
+            NextPicture,
             Use(Settings),
             Sort(SortBy),
         }
@@ -920,7 +1073,7 @@ impl Desktop {
         let row = |text: &str, glyph, choice| -> Entry<Choice> {
             Item::new(text, choice).glyph(glyph).into()
         };
-        let rows = vec![
+        let mut rows = vec![
             view.glyph(glyph::VIEW).into(),
             sort.glyph(glyph::SORT).enabled(s.desktop_icons).into(),
             Entry::Line,
@@ -950,6 +1103,14 @@ impl Desktop {
             ),
             row("Crate settings", glyph::SETTINGS, Choice::Settings),
         ];
+        if self.spotlight.borrow().is_some() {
+            let next = row(
+                "Next background picture",
+                glyph::PICTURE,
+                Choice::NextPicture,
+            );
+            rows.insert(rows.len() - 3, next);
+        }
         let theme = self.theme.get();
         let make = |folder: bool, name: &str| {
             if let Some(desktop) = files::desktop_folders().first() {
@@ -972,6 +1133,9 @@ impl Desktop {
                 if let Err(e) = process::open_settings("desktop") {
                     self.log.write(&format!("no settings: {e}"));
                 }
+            }
+            Some(Choice::NextPicture) => {
+                let _ = self.changer.send(Command::Next);
             }
             Some(Choice::Use(settings)) => self.change(settings),
             Some(Choice::Sort(by)) => self.sort(by),
@@ -1044,6 +1208,23 @@ impl Desktop {
             window.redraw();
             return;
         }
+        if let Some(lead) = self.carrying.get() {
+            let landing = match self.slot_under(m, x, y) {
+                Some(to) => {
+                    let mut slots = self.slots.borrow().clone();
+                    self.move_selected(&mut slots, lead, to);
+                    let selected = self.selected.borrow();
+                    let places = selected.iter().filter_map(|&i| slots.get(i));
+                    places.copied().collect()
+                }
+                None => Vec::new(),
+            };
+            if *self.landing.borrow() != landing {
+                self.landing.replace(landing);
+                self.redraw();
+            }
+            return;
+        }
         let lead = {
             let press = self.press.borrow();
             let Some(p) = press.as_ref() else { return };
@@ -1054,11 +1235,13 @@ impl Desktop {
             p.item
         };
         self.press.take();
-        window.release_mouse();
         let paths = self.selected_files();
         if paths.is_empty() {
+            // The mouse stays ours until the button comes up.
+            self.carrying.set(Some(lead));
             return;
         }
+        window.release_mouse();
         // From here on this is an ordinary Windows drag, so the icons can go
         // to any program. Dropping them back on the desktop moves them there.
         self.dragging.set(Some(lead));
@@ -1068,7 +1251,39 @@ impl Desktop {
         self.dragging.set(None);
     }
 
-    fn mouse_up(&self, window: &Window) {
+    fn move_selected(&self, slots: &mut [Slot], lead: usize, to: Slot) {
+        let selected: Vec<usize> = self.selected.borrow().iter().copied().collect();
+        self.grids().move_to(slots, &selected, lead, to);
+    }
+
+    /// The cell at a place in the window of `m`, which may be on another
+    /// monitor while the mouse is held.
+    fn slot_under(&self, m: &Monitor, x: i32, y: i32) -> Option<Slot> {
+        let (x, y) = (x + m.area.left, y + m.area.top);
+        let screens = self.screens.borrow();
+        let over = screens.iter().map(|s| s.monitor.area);
+        let over = over.zip(screens.iter().map(|s| s.monitor.number));
+        let (area, number) = over.into_iter().find(|(a, _)| a.contains(x, y))?;
+        let rooms = self.rooms.borrow();
+        Some(rooms.get(&number)?.at(x - area.left, y - area.top))
+    }
+
+    fn stop_carrying(&self) {
+        if self.carrying.take().is_some() {
+            self.landing.take();
+            self.redraw();
+        }
+    }
+
+    fn mouse_up(&self, window: &Window, m: &Monitor, x: i32, y: i32) {
+        if let Some(lead) = self.carrying.get() {
+            if let Some(to) = self.slot_under(m, x, y) {
+                self.move_selected(&mut self.slots.borrow_mut(), lead, to);
+                let selected = self.selected.borrow().clone();
+                self.save_places(|i| selected.contains(&i));
+            }
+            self.stop_carrying();
+        }
         self.band.take();
         if let Some(p) = self.press.take() {
             if p.select_on_release {
@@ -1111,6 +1326,7 @@ impl Desktop {
                     operate(Operation::Delete { files });
                 }
             }
+            Key::Escape if self.carrying.get().is_some() => self.stop_carrying(),
             Key::Escape => {
                 self.selected.take();
             }
@@ -1206,12 +1422,26 @@ impl Desktop {
                 top: cell.top + px(4),
                 bottom: cell.top + px(4) + size,
             };
-            match self.icon(&item.entry.path) {
+            // Spotlight looks like a print of the picture behind it.
+            let spotlight = item.entry.path == SPOTLIGHT;
+            let wallpaper = self.wallpaper.borrow();
+            let path = match &wallpaper.path {
+                Some(path) if spotlight => path,
+                _ => &item.entry.path,
+            };
+            match self.icon(path) {
+                Some(image) if spotlight => {
+                    let print = centred_in(icon, image.width, image.height);
+                    c.fill(print, px(3) as f32, Colour(0xFFFFFF, 1.0));
+                    c.image(&image, print.inset(px(2)), 1.0);
+                }
                 Some(image) => {
                     c.image(&image, centred_in(icon, image.width, image.height), 1.0);
                 }
                 None => {
-                    let symbol = if item.entry.directory {
+                    let symbol = if spotlight {
+                        glyph::PICTURE
+                    } else if item.entry.directory {
                         glyph::FOLDER
                     } else {
                         glyph::FILE
@@ -1328,7 +1558,7 @@ impl Handler for ScreenHandler {
             }
             Message::LeftDown { x, y } => d.mouse_down(window, m, x, y),
             Message::MouseMove { x, y } => d.mouse_move(window, m, x, y),
-            Message::LeftUp { .. } => d.mouse_up(window),
+            Message::LeftUp { x, y } => d.mouse_up(window, m, x, y),
             Message::DoubleClick { x, y } => {
                 if d.item_at(m, x, y).is_some() {
                     d.open_selected();
@@ -1353,6 +1583,7 @@ impl Handler for ScreenHandler {
             }
             Message::CaptureLost => {
                 d.press.take();
+                d.stop_carrying();
                 if d.band.take().is_some() {
                     window.redraw();
                 }
@@ -1398,7 +1629,8 @@ impl Handler for Control {
             }
             Message::SettingChange => {
                 d.reload_theme();
-                if Wallpaper::current() != *d.wallpaper.borrow() {
+                let _ = d.changer.send(Command::Look);
+                if d.current_wallpaper() != *d.wallpaper.borrow() {
                     d.load_wallpaper();
                 }
                 // The taskbar may have just reserved its space.
@@ -1438,7 +1670,7 @@ impl DesktopDrop {
         match d.dragging.get() {
             Some(lead) => {
                 let mut slots = d.slots.borrow().clone();
-                self.move_selected(&mut slots, lead, cell);
+                d.move_selected(&mut slots, lead, cell);
                 let selected = d.selected.borrow();
                 selected
                     .iter()
@@ -1447,11 +1679,6 @@ impl DesktopDrop {
             }
             None => vec![cell],
         }
-    }
-
-    fn move_selected(&self, slots: &mut [Slot], lead: usize, to: Slot) {
-        let selected: Vec<usize> = self.desktop.selected.borrow().iter().copied().collect();
-        self.desktop.grids().move_to(slots, &selected, lead, to);
     }
 
     fn cell_at(&self, x: i32, y: i32) -> Option<Slot> {
@@ -1539,7 +1766,7 @@ impl DropTarget for DesktopDrop {
                 // Our own icons: put them where they were let go.
                 Some(lead) => {
                     if let Some(cell) = self.cell_at(x, y) {
-                        self.move_selected(&mut d.slots.borrow_mut(), lead, cell);
+                        d.move_selected(&mut d.slots.borrow_mut(), lead, cell);
                         let selected = d.selected.borrow().clone();
                         d.save_places(|i| selected.contains(&i));
                         d.redraw();

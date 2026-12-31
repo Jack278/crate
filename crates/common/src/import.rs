@@ -95,7 +95,7 @@ pub fn start_pins(json: &str) -> Vec<StartPin> {
 }
 
 /// Every `"name": "value"` in some JSON, however deep.
-fn text_pairs(json: &str) -> Vec<(String, String)> {
+pub(crate) fn text_pairs(json: &str) -> Vec<(String, String)> {
     let mut pairs = Vec::new();
     let mut chars = json.chars().peekable();
     // The last text, and whether a colon came after it.

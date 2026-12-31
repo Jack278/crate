@@ -46,6 +46,8 @@ pub const TRAY: &str = "tray";
 /// The addresses of linked calendars, encrypted, and their names.
 pub const CALENDARS: &str = "calendars";
 pub const DESKTOP_PLACES: &str = "desktop-places";
+/// The pictures of Windows Spotlight, and the folder that they are in.
+pub const SPOTLIGHT: &str = "spotlight";
 /// The folders that search is limited to. Empty means everywhere.
 pub const SEARCH_FOLDERS: &str = "search-folders";
 

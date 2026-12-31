@@ -27,6 +27,7 @@ pub mod protocol;
 pub mod rank;
 pub mod settings;
 pub mod settings_pages;
+pub mod spotlight;
 pub mod startup;
 pub mod store;
 pub mod supervisor;

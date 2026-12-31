@@ -9,6 +9,10 @@
 #[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
+mod picker;
+#[cfg(windows)]
+mod spotlight;
+#[cfg(windows)]
 mod wallpaper;
 
 #[cfg(windows)]

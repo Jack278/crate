@@ -180,6 +180,7 @@ pub mod glyph {
     pub const NETWORK: &str = "\u{E968}";
     pub const RULES: &str = "\u{E9F5}";
     pub const PERSON: &str = "\u{E77B}";
+    pub const PICTURE: &str = "\u{E91B}";
     pub const PLAY: &str = "\u{E768}";
     pub const PAUSE: &str = "\u{E769}";
     pub const SCREEN: &str = "\u{E7F4}";
